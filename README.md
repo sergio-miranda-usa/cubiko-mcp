@@ -28,7 +28,11 @@ In Raspberry Pi Imager, choose the current Raspberry Pi OS Lite image that fits 
 | Pi 2 Model B | Raspberry Pi OS Lite (32-bit) |
 | Pi 3, 4, 5, Zero 2 W | Raspberry Pi OS Lite (64-bit) |
 
-A Pi 2 has no built-in Wi-Fi, so connect it to your router by Ethernet or add a USB Wi-Fi adapter. On a 32-bit image the install downloads some prebuilt packages from [piwheels](https://www.piwheels.org). Check that `/etc/pip.conf` lists it, and [create the file](https://piwheels.org/faq.html) if it doesn't:
+#### Pi 2 only
+
+Skip this part on a Pi 5 or any other board with the 64-bit image.
+
+A Pi 2 has no built-in Wi-Fi, so connect it to your router by Ethernet or add a USB Wi-Fi adapter. The 32-bit install also downloads a prebuilt package from [piwheels](https://www.piwheels.org). Check that `/etc/pip.conf` lists it, and [create the file](https://piwheels.org/faq.html) if it doesn't:
 
 ```ini
 [global]
