@@ -8,7 +8,8 @@
 # missing. It never opens the USB connection to the Cubiko.
 set -euo pipefail
 
-REPO="${CUBIKO_REPO:-git@github.com:sergio-miranda-usa/cubiko-mcp.git}"
+PUBLIC_REPO="https://github.com/sergio-miranda-usa/cubiko-mcp.git"
+PRIVATE_REPO="git@github.com:sergio-miranda-usa/cubiko-mcp.git"
 KEYS_PAGE="https://github.com/sergio-miranda-usa/cubiko-mcp/settings/keys/new"
 # From https://api.github.com/meta, so the first connection needs no "yes".
 GITHUB_HOST_KEY="github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
@@ -57,17 +58,25 @@ create_account() {
     install -d -m 700 -o cubiko -g cubiko "$HOME_DIR/.ssh"
     # Repairs ownership if an earlier step was run as another user.
     chown -R cubiko:cubiko "$HOME_DIR"
+}
+
+can_read_repo() {
+    as_cubiko env GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git ls-remote "$1" HEAD 2>&1
+}
+
+# Uses plain HTTPS if the repo is public. If not, falls back to a read-only deploy key.
+connect_github() {
+    step "Checking access to the GitHub repo"
+    REPO="$PUBLIC_REPO"
+    if can_read_repo "$REPO" >/dev/null; then
+        return
+    fi
+    REPO="$PRIVATE_REPO"
     [[ -f "$KEY" ]] || as_cubiko ssh-keygen -q -t ed25519 -N "" -C "cubiko@$(hostname)" -f "$KEY"
     local known="$HOME_DIR/.ssh/known_hosts"
     grep -qsF "$GITHUB_HOST_KEY" "$known" || printf '%s\n' "$GITHUB_HOST_KEY" | as_cubiko tee -a "$known" >/dev/null
-}
-
-can_read_repo() { as_cubiko env GIT_SSH_COMMAND="ssh -o BatchMode=yes" git ls-remote "$REPO" HEAD 2>&1; }
-
-connect_github() {
-    step "Checking access to the GitHub repo"
     local output
-    until output="$(can_read_repo)"; do
+    until output="$(can_read_repo "$REPO")"; do
         cat <<TEXT
 
 This Pi can't read the repo yet. In your browser:
@@ -199,6 +208,7 @@ main() {
     cd /
     DEVICE=""
     PORT=8765
+    REPO=""
     install_packages
     create_account
     connect_github

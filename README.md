@@ -40,7 +40,7 @@ Connect the Cubiko's USB cable and switch it on. Download [`install.sh`](install
 scp install.sh USER@PI: && ssh -t USER@PI sudo bash install.sh
 ```
 
-The repo is private, so the first time it shows you a key and the GitHub page to paste it into. It is a read-only deploy key: leave **Allow write access** unticked. Everything else is automatic.
+If GitHub allows it, the installer downloads the server without any key. If the repo is private, it shows you a read-only key and the GitHub page to paste it into. Leave **Allow write access** unticked there. Everything else is automatic.
 
 You can run the installer again at any time. It keeps an existing account, key, token and settings, and adds only what is missing. It never opens the connection to the Cubiko. It sets up:
 
