@@ -40,6 +40,7 @@ class Simulator(socketserver.ThreadingTCPServer):
         self.probe_result = "0.000,0.000,0.000,0.000:0"
         self.surface: float | None = -20.0  # machine Z where the tool touches metal
         self.tilt = 0.0  # how much the surface rises per mm of X
+        self.switches = ""  # limit switches pressed by hand
         self.clip = False  # held against the tool by hand
         self.spindle = 0
         self.reports = 0
@@ -79,7 +80,8 @@ class Simulator(socketserver.ThreadingTCPServer):
         # Real GRBL only includes the work offset now and then.
         self.reports += 1
         x, y, z = (self.position[axis] for axis in AXES)
-        pins = "|Pn:P" if self.touching else ""
+        pressed = ("P" if self.touching else "") + self.switches
+        pins = f"|Pn:{pressed}" if pressed else ""
         extra = f"|WCO:0.000,0.000,{self.work_z:.3f},0.000" if self.reports % 10 == 1 else ""
         return f"<{self.state}|MPos:{x:.3f},{y:.3f},{z:.3f},0.000|Bf:35,254|FS:0,{self.spindle}{pins}{extra}>\r\n".encode()
 

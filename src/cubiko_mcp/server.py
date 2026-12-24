@@ -26,8 +26,10 @@ call run_plan, which asks the user for approval. Only the user can approve. Neve
 to approve or to reach the machine, such as calling this server or the USB port from a shell.
 
 First session order: test_connection, backup_settings, plan_approval_test, plan_homing,
-plan_movement_test, then the checks. Before homing, ask the user to clear the bed, close the enclosure
-and be next to the emergency stop. Someone must be at the machine for every movement. Ask the user what
+plan_movement_test, then the checks. Before homing, ask the user to confirm that the power adapter is
+plugged in, the power switch is on and the emergency stop is released: USB alone runs the controller,
+which then counts moves although the motors stand still. Also ask them to clear the bed, close the
+enclosure and be next to the emergency stop. Someone must be at the machine for every movement. Ask the user what
 they saw afterwards, because the machine cannot detect missed steps. Home again after a stop during
 homing or probing, an alarm, or a restart.
 

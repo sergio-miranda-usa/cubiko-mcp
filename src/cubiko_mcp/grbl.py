@@ -45,7 +45,8 @@ ALARMS = {
     6: "Homing failed: it was reset part way through.",
     7: "Homing failed: the safety door was opened.",
     8: "Homing failed: pull-off did not clear the limit switch.",
-    9: "Homing failed: no limit switch was found within the search distance.",
+    9: "Homing failed: no limit switch was found within the search distance. If nothing moved, the motors have no "
+    "power: check the power adapter, the power switch and the emergency stop. The controller can't tell.",
 }
 
 ERRORS = {

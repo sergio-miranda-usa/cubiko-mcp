@@ -94,6 +94,7 @@ class Machine:
         self._last_alarm: dict[str, Any] | None = None
         self._banner: str | None = None
         self._reset_on_connect = False
+        self._last_message: dict[str, str] | None = None
         self._session = _Session()
         self._latest: dict[str, Any] | None = None
         # The latest raw traffic, for diagnosing a machine that answers unexpectedly.
@@ -177,6 +178,25 @@ class Machine:
                 time.sleep(self._poll)
             works = seen == {True, False}
             return {"works": works, "saw_open": False in seen, "saw_touching": True in seen}
+
+        return self._locked(watch)
+
+    def watch_limit_switches(self, seconds: float) -> dict[str, Any]:
+        """Watch the limit switch inputs while the user presses each switch by hand."""
+
+        def watch() -> dict[str, Any]:
+            opened, closed = set(), set()
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline and not opened & closed == set("XYZ"):
+                pins = self._status().get("active_input_pins", "")
+                closed |= set(pins) & set("XYZ")
+                opened |= set("XYZ") - set(pins)
+                time.sleep(self._poll)
+            return {
+                "working": sorted(opened & closed),
+                "never_pressed": sorted(set("XYZ") - closed),
+                "always_pressed": sorted(set("XYZ") - opened),
+            }
 
         return self._locked(watch)
 
@@ -466,6 +486,9 @@ class Machine:
             self._banner = line
             self._offset = None
             self._session.envelope = None
+        if line.startswith("[MSG:"):
+            # Newer firmware says here that the emergency stop is pressed or a limit switch is closed.
+            self._last_message = {"text": line[5:].rstrip("]").strip(), "seen_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         code = grbl.parse_code(line)
         if code and code[0] == "alarm":
             self._session.envelope = None
@@ -482,6 +505,8 @@ class Machine:
             self._session.envelope = None
             if self._last_alarm:
                 report["last_alarm"] = self._last_alarm
+        if self._last_message:
+            report["last_message"] = self._last_message
         self._latest = report
         return report
 

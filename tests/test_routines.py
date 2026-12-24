@@ -364,6 +364,23 @@ def test_failed_homing(machine, planner, runner, simulator):
         start(runner, planner.home())
 
 
+def test_limit_switches_pressed_by_hand(machine, simulator):
+    machine.status()
+    for delay, pressed in ((0.05, "X"), (0.15, ""), (0.25, "Z"), (0.35, "")):
+        threading.Timer(delay, lambda pressed=pressed: setattr(simulator, "switches", pressed)).start()
+    result = machine.watch_limit_switches(0.6)
+    assert result == {"working": ["X", "Z"], "never_pressed": ["Y"], "always_pressed": []}
+
+
+def test_failed_homing_and_its_plan_mention_motor_power(machine, planner, runner, simulator):
+    machine.test_link(rounds=3)
+    simulator.home_alarm = 9
+    plan = planner.home()
+    assert "power switch is on" in str(plan.shown())
+    with pytest.raises(MachineError, match="motors have no power"):
+        start(runner, plan)
+
+
 # Stopping
 
 

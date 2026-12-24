@@ -212,6 +212,8 @@ class Planner:
         state = self._machine.check_can_home()
         warnings = [
             "The machine moves up to its full travel to find its switches.",
+            "The motors need their own power, and this server can't tell whether they have it. Check that the power "
+            "adapter is plugged in, the power switch is on and the emergency stop is released.",
             "Clear the bed and remove any clamps or cables in the way.",
             "Use the emergency stop at once if an axis reaches its end and keeps pushing.",
             CLEAR,

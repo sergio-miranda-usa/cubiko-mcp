@@ -104,6 +104,13 @@ def add_calibration_tools(mcp: MCPServer, machine: Machine, planner: Planner, ru
         and then take it off again. Needed within 10 minutes before planning a probe. Moves nothing."""
         return read(lambda: machine.watch_probe(45))
 
+    @mcp.tool(annotations=CHECK)
+    def check_limit_switches() -> dict[str, Any]:
+        """Watch the X, Y and Z limit switches for up to 60 seconds. Before calling, ask the user to press and release
+        one switch per axis by hand. Moves nothing. A press raises an alarm on the machine, which is expected and is
+        cleared when homing starts. Use it when homing does not find a switch although the axis moved."""
+        return read(lambda: machine.watch_limit_switches(60))
+
     # Plans. None of these moves the machine.
 
     @mcp.tool(annotations=CHECK)

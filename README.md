@@ -23,6 +23,7 @@ The approval prompt is Claude Code's own, which it shows on every call, in every
 | `get_status`, `get_settings`, `get_firmware_info`, `get_active_modes`, `get_offsets` | Read the machine |
 | `backup_settings` | Saves all settings to a dated file on the Pi |
 | `test_connection` | Sends 600 read-only questions and checks every answer |
+| `check_limit_switches` | Watches the X, Y and Z limit switches while you press them by hand |
 | `check_probe_clip` | Watches the probe clip while you touch it to the tool |
 | `plan_...` | Works out a routine and shows its steps. Moves nothing |
 | `run_plan` | Runs the last plan. **Asks you first** |
@@ -33,7 +34,7 @@ The routines are homing, a 5 mm movement test, moving over a point, distance and
 
 ## First calibration session
 
-Clear the bed, take the tool out, close the enclosure and stand by the emergency stop. Then ask Claude to:
+Check that the power adapter is plugged in, the power switch is on and the emergency stop is released. The controller also runs from USB alone, and then counts moves while the motors stand still. Clear the bed, take the tool out, close the enclosure and stand by the emergency stop. Then ask Claude to:
 
 1. Test the connection and back up the settings.
 2. Run the approval test. It sends nothing to the machine. **If no prompt appears, stop there.**
