@@ -14,6 +14,6 @@ def simulator():
 
 @pytest.fixture
 def machine(simulator):
-    machine = Machine(MachineConfig(simulator.device, 115200), timeout=0.5, settle=0.2)
+    machine = Machine(MachineConfig(simulator.device, 115200), timeout=0.5, settle=0.2, poll=0.01)
     yield machine
     machine.close()

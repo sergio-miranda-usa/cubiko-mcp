@@ -1,0 +1,3 @@
+# Stops ModemManager from sending modem commands to the Cubiko's USB chip (maker 1a86).
+ACTION!="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1a86", ENV{ID_MM_DEVICE_IGNORE}="1"
+ACTION!="remove", SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ENV{ID_MM_PORT_IGNORE}="1"

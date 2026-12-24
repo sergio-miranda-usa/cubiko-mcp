@@ -1,34 +1,65 @@
 """A pretend Cubiko on a local TCP port, for trying the server without a machine.
 
-The replies follow GRBL 1.1. The setting values are made up for testing: they are
-not the Cubiko's real settings.
+It follows GRBL 1.1 and copies the settings and build options read from a real
+Cubiko (firmware V44.20250807). It homes, jogs and probes, in fast time, and tests
+can make it misbehave. It can't show how the real machine's mechanics behave.
 """
 
+import re
 import socketserver
 import threading
+import time
+from typing import Any
 
 BANNER = b"\r\nGrbl 1.1f ['$' for help]\r\n"
 SETTINGS = {
-    "0": "10", "1": "25", "10": "1", "13": "0", "20": "0", "21": "1", "22": "1", "30": "10000", "32": "0",
-    "100": "800.000", "101": "800.000", "102": "800.000", "103": "100.000",
-    "110": "2000.000", "111": "2000.000", "112": "800.000",
-    "130": "145.000", "131": "110.000", "132": "40.000",
+    "0": "10", "1": "255", "2": "0", "3": "0", "4": "0", "5": "1", "6": "1", "10": "3", "11": "0.010",
+    "12": "0.002", "13": "0", "20": "0", "21": "1", "22": "1", "23": "3", "24": "50.000", "25": "200.000",
+    "26": "250", "27": "1.000", "30": "10000", "31": "0", "32": "0", "40": "0", "41": "0", "42": "0",
+    "43": "148.000", "44": "109.000", "45": "2.000", "46": "1.000",
+    "100": "800.000", "101": "800.000", "102": "800.000", "103": "177.777",
+    "110": "2000.000", "111": "2000.000", "112": "2000.000", "113": "2000.000",
+    "120": "50.000", "121": "50.000", "122": "50.000", "123": "50.000",
+    "130": "152.000", "131": "113.000", "132": "39.000", "133": "9999.000",
 }  # fmt: skip
+AXES = "XYZ"
 
 
 class Simulator(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, port: int = 0) -> None:
+    def __init__(self, port: int = 0, speed: float = 200.0) -> None:
         super().__init__(("127.0.0.1", port), _Handler)
+        self.speed = speed  # how many times faster than the real machine
+        self.settings = dict(SETTINGS)
         self.state = "Idle"
+        self.position = {"X": 0.0, "Y": 0.0, "Z": 0.0}
+        self.work_z = 0.0
+        self.relative = False
+        self.probe_result = "0.000,0.000,0.000,0.000:0"
+        self.surface: float | None = -20.0  # machine Z where the tool touches metal
+        self.tilt = 0.0  # how much the surface rises per mm of X
+        self.clip = False  # held against the tool by hand
+        self.spindle = 0
+        self.reports = 0
+        self.received = bytearray()
+        self.commands: list[str] = []
+        # Faults
         self.alarm: int | None = None
         self.silent = False
+        self.mute_status_in: str | None = None  # stop answering `?` in this state
         self.rejected: set[str] = set()
+        self.garbled: set[int] = set()  # answers to spoil, counted from now
         self.leftover = b""
-        self.received = bytearray()
-        self.reports = 0
+        self.lost_mm = 0.0  # end each jog this far short
+        self.wrong_way = False
+        self.home_position = 0.0
+        self.home_alarm: int | None = None
+        self.ignore_settings = False
+        self.restart_during: str | None = None
+        self._cancel = threading.Event()
+        self._reset = threading.Event()
 
     @property
     def device(self) -> str:
@@ -38,48 +69,191 @@ class Simulator(socketserver.ThreadingTCPServer):
         threading.Thread(target=self.serve_forever, args=(0.02,), daemon=True).start()
         return self
 
+    @property
+    def touching(self) -> bool:
+        if self.clip:
+            return True
+        return self.surface is not None and self.position["Z"] <= self.surface + self.tilt * self.position["X"] + 1e-9
+
     def report(self) -> bytes:
         # Real GRBL only includes the work offset now and then.
         self.reports += 1
-        extra = "|WCO:-100.000,-80.000,-20.000,0.000" if self.reports % 10 == 1 else ""
-        return f"<{self.state}|MPos:-90.000,-75.000,-5.000,0.000|FS:0,0{extra}>\r\n".encode()
+        x, y, z = (self.position[axis] for axis in AXES)
+        pins = "|Pn:P" if self.touching else ""
+        extra = f"|WCO:0.000,0.000,{self.work_z:.3f},0.000" if self.reports % 10 == 1 else ""
+        return f"<{self.state}|MPos:{x:.3f},{y:.3f},{z:.3f},0.000|Bf:35,254|FS:0,{self.spindle}{pins}{extra}>\r\n".encode()
 
-    def reply(self, command: str) -> bytes:
-        if self.state not in ("Idle", "Alarm"):
-            return b"error:8\r\n"
-        if command in self.rejected:
-            return b"error:2\r\n"
+    def reply(self, command: str) -> list[str]:
+        """Answer a command that finishes at once."""
         if command == "$$":
-            lines = [f"${key}={value}" for key, value in SETTINGS.items()]
-        elif command == "$I":
-            lines = ["[VER:SIMULATOR.1.1f:]", "[OPT:V,15,128]"]
-        elif command == "$G":
-            lines = ["[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]"]
-        elif command == "$#":
-            lines = ["[G54:-100.000,-80.000,-20.000,0.000]", "[TLO:0.000]", "[PRB:0.000,0.000,0.000,0.000:0]"]
-        else:
-            return b"error:3\r\n"
-        return "".join(f"{line}\r\n" for line in [*lines, "ok"]).encode()
+            return [f"${key}={value}" for key, value in self.settings.items()]
+        if command == "$I":
+            return ["[VER:SIMULATOR.1.1f:]", "[OPT:VMZ0L,35,254]"]
+        if command == "$G":
+            return [f"[GC:G0 G54 G17 G21 {'G91' if self.relative else 'G90'} G94 M5 M9 T0 F0 S0]"]
+        if command == "$#":
+            zero = "0.000,0.000,0.000,0.000"
+            return [f"[G54:0.000,0.000,{self.work_z:.3f},0.000]", f"[G92:{zero}]", "[TLO:0.000]", f"[PRB:{self.probe_result}]"]
+        if command == "G80G90":
+            self.relative = False
+            return []
+        if match := re.fullmatch(r"G10L2P1Z(-?[\d.]+)", command):
+            self.work_z = float(match[1])
+            return []
+        if match := re.fullmatch(r"\$(\d+)=([\d.]+)", command):
+            if match[1] not in self.settings:
+                raise ValueError
+            if not self.ignore_settings:
+                self.settings[match[1]] = match[2]
+            return []
+        raise ValueError
 
 
 class _Handler(socketserver.BaseRequestHandler):
     server: Simulator
 
+    def setup(self) -> None:
+        self._send_lock = threading.Lock()
+
+    def send(self, data: bytes) -> None:
+        try:
+            with self._send_lock:
+                self.request.sendall(data)
+        except OSError:
+            pass
+
     def handle(self) -> None:
-        self.request.sendall(BANNER)
-        if self.server.alarm is not None:
-            self.request.sendall(f"ALARM:{self.server.alarm}\r\n".encode())
-        line = self.server.leftover
-        while data := self.request.recv(256):
-            self.server.received += data
-            if self.server.silent:
+        sim = self.server
+        self.send(BANNER)
+        if sim.alarm is not None:
+            self.send(f"ALARM:{sim.alarm}\r\n".encode())
+        line = sim.leftover
+        while data := self._receive():
+            sim.received += data
+            if sim.silent:
                 continue
             for value in data:
                 byte = bytes([value])
                 if byte == b"?":
-                    self.request.sendall(self.server.report())
+                    if sim.state != sim.mute_status_in:
+                        self.send(sim.report())
+                elif byte == b"\x85":
+                    sim._cancel.set()
+                elif byte == b"\x18":
+                    self._reset()
                 elif byte == b"\n":
-                    self.request.sendall(self.server.reply(line.decode("ascii", "replace").strip()))
+                    self._command(line.decode("ascii", "replace").strip())
                     line = b""
                 else:
                     line += byte
+
+    def _receive(self) -> bytes:
+        try:
+            return self.request.recv(256)
+        except OSError:
+            return b""
+
+    def _reset(self) -> None:
+        sim = self.server
+        sim.relative = False
+        if sim.state in ("Jog", "Run", "Home"):
+            sim._reset.set()  # the moving thread raises the alarm
+            return
+        sim.state = "Idle"
+        self.send(BANNER)
+
+    def _command(self, command: str) -> None:
+        sim = self.server
+        sim.commands.append(command)
+        if command in sim.rejected:
+            self.send(b"error:2\r\n")
+            return
+        if sim.state not in ("Idle", "Alarm"):
+            self.send(b"error:8\r\n")
+            return
+        if command == "$H" or (command.startswith(("$J=", "G91G21G38.2")) and sim.state == "Idle"):
+            action: Any = self._home if command == "$H" else self._jog if command.startswith("$J=") else self._probe
+            sim._cancel.clear()
+            sim._reset.clear()
+            sim.state = {self._home: "Home", self._jog: "Jog", self._probe: "Run"}[action]
+            threading.Thread(target=action, args=(command,), daemon=True).start()
+            return
+        try:
+            lines = sim.reply(command)
+        except ValueError:
+            self.send(b"error:3\r\n")
+            return
+        sim.garbled = {count - 1 for count in sim.garbled}
+        if -1 in sim.garbled and lines:
+            lines[0] = lines[0][:-3] + "]"
+        self.send("".join(f"{line}\r\n" for line in [*lines, "ok"]).encode())
+
+    def _travel(self, target: dict[str, float], feed: float, *, until_touch: bool = False) -> str:
+        """Move in small steps. Returns why it ended."""
+        sim = self.server
+        start, begun = dict(sim.position), time.monotonic()
+        length = max(abs(target[axis] - start[axis]) for axis in target)
+        while True:
+            if sim.restart_during == sim.state:
+                sim.state = "Idle"
+                self.send(BANNER)
+                return "restart"
+            if sim._reset.is_set():
+                sim.state = "Alarm"
+                self.send(b"ALARM:3\r\n" + BANNER)
+                return "reset"
+            if sim._cancel.is_set() and sim.state == "Jog":
+                return "cancel"
+            done = 1.0 if not length else min(1.0, (time.monotonic() - begun) * feed / 60 * sim.speed / length)
+            for axis, goal in target.items():
+                sim.position[axis] = start[axis] + (goal - start[axis]) * done
+            if until_touch and sim.touching:
+                if not sim.clip and sim.surface is not None:
+                    sim.position["Z"] = min(start["Z"], sim.surface + sim.tilt * sim.position["X"])
+                return "touch"
+            if done == 1.0:
+                return "arrived"
+            time.sleep(0.002)
+
+    def _home(self, _: str) -> None:
+        sim = self.server
+        ended = self._travel({"Z": 0.0}, 200)
+        if ended == "arrived":
+            ended = self._travel({"X": 0.0, "Y": 0.0}, 200)
+        if ended != "arrived":
+            return
+        if sim.home_alarm is not None:
+            sim.state = "Alarm"
+            self.send(f"ALARM:{sim.home_alarm}\r\n".encode())
+            return
+        sim.position = dict.fromkeys(AXES, sim.home_position)
+        sim.state = "Idle"
+        self.send(b"ok\r\n")
+
+    def _jog(self, command: str) -> None:
+        sim = self.server
+        target = {axis: float(value) for axis, value in re.findall(r"([XYZ])(-?[\d.]+)", command)}
+        feed = float(command.rsplit("F", 1)[1])
+        self.send(b"ok\r\n")
+        for axis in target:
+            if sim.wrong_way:
+                target[axis] = 2 * sim.position[axis] - target[axis]
+            target[axis] -= sim.lost_mm
+        if self._travel(target, feed) in ("arrived", "cancel"):
+            sim.state = "Idle"
+
+    def _probe(self, command: str) -> None:
+        sim = self.server
+        sim.relative = True
+        match = re.fullmatch(r"G91G21G38\.2Z(-[\d.]+)F(\d+)", command)
+        assert match
+        ended = self._travel({"Z": sim.position["Z"] + float(match[1])}, float(match[2]), until_touch=True)
+        if ended == "arrived":
+            sim.state = "Alarm"
+            self.send(b"ALARM:5\r\n")
+        elif ended == "touch":
+            x, y, z = (sim.position[axis] for axis in AXES)
+            sim.probe_result = f"{x:.3f},{y:.3f},{z:.3f},0.000:1"
+            sim.position["Z"] -= 0.004  # it takes a moment to stop
+            sim.state = "Idle"
+            self.send(f"[PRB:{sim.probe_result}]\r\nok\r\n".encode())

@@ -1,23 +1,45 @@
 # cubiko-mcp
 
-An MCP server that lets Claude read a Genmitsu Cubiko CNC router. It is made to run on a Raspberry Pi connected to the Cubiko by USB.
+An MCP server that lets Claude read and calibrate a Genmitsu Cubiko CNC router. It is made to run on a Raspberry Pi connected to the Cubiko by USB.
 
-**This version is read-only.** It cannot move the machine, run the spindle, clear alarms, change settings or send jobs. Every byte it can send is listed in the `Query` class in [`machine.py`](src/cubiko_mcp/machine.py), and all five entries only ask for information.
+It cannot start the spindle, send free-form G-code or run jobs. Everything it can write to the machine is listed in `Query`, `COMMANDS` and `STOP_BYTES` in [`machine.py`](src/cubiko_mcp/machine.py).
 
-It has been tested against a simulator, not yet against a real Cubiko. The connection details come from SainSmart's manual: GRBL 1.1 over USB serial at 115200 baud.
+**Status:** reading works on a real Cubiko (firmware V44.20250807). Homing, movement, probing and setting changes have only been tested on a simulator so far.
+
+## Safety
+
+- **The physical emergency stop is the real stop.** Someone must be next to it for every movement. A stop sent through Claude travels over the network and can be late.
+- You approve every routine in Claude Code, in a prompt that lists each step. The server refuses steps that are not word for word its own plan. A plan runs once.
+- Nothing moves until the USB line test has passed, the approval test has run, and the machine has been homed since it was last connected or reset.
+- Moves stay inside the smaller of the machine's own travel and SainSmart's 145 x 110 x 40 mm, at up to 300 mm/min (100 for Z). Homing uses the machine's own speeds.
+- The reported position is checked during and after each move. A wrong position, a lost connection, an alarm or a restart ends the routine. The machine has no position sensors, so it cannot tell when a motor skipped steps. Watch it.
+
+The approval prompt is Claude Code's own, which it shows on every call, in every permission mode, [also over Remote Control](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool). Other clients are refused, but by name only. Any program that has the access token could claim to be Claude Code, so keep the token private, and don't approve shell commands that contact this server directly.
 
 ## Tools
 
-| Tool | What it reads |
+| Tool | What it does |
 | --- | --- |
-| `get_status` | State, position, feed rate, spindle speed, alarms. Works during a job |
-| `get_settings` | All saved GRBL settings |
-| `get_firmware_info` | Firmware version, and whether connecting made the controller restart |
-| `get_active_modes` | Active G-code modes, such as units |
-| `get_offsets` | Work zeros, tool length offset, last probe result |
-| `backup_settings` | Saves all settings to a dated file on the Pi. Changes nothing on the machine |
+| `get_status`, `get_settings`, `get_firmware_info`, `get_active_modes`, `get_offsets` | Read the machine |
+| `backup_settings` | Saves all settings to a dated file on the Pi |
+| `test_connection` | Sends 600 read-only questions and checks every answer |
+| `check_probe_clip` | Watches the probe clip while you touch it to the tool |
+| `plan_...` | Works out a routine and shows its steps. Moves nothing |
+| `run_plan` | Runs the last plan. **Asks you first** |
+| `enter_reading` | Takes your caliper reading and makes the next move. **Asks you first** |
+| `stop` | Stops the machine |
 
-All except `get_status` need the machine to be idle or in alarm.
+The routines are homing, a 5 mm movement test, moving over a point, distance and backlash checks, Z probe, surface map, steps per mm correction, soft limits, and undoing a setting change.
+
+## First calibration session
+
+Clear the bed, take the tool out, close the enclosure and stand by the emergency stop. Then ask Claude to:
+
+1. Test the connection and back up the settings.
+2. Run the approval test. It sends nothing to the machine. **If no prompt appears, stop there.**
+3. Home the machine.
+4. Run the movement test, and watch that each axis moves about 5 mm the right way.
+5. Check the distance of X, Y and Z with a caliper.
 
 ## Install on the Pi
 
@@ -47,6 +69,7 @@ You can run the installer again at any time. It keeps an existing account, key, 
 - a `cubiko` account with the server in `/opt/cubiko`
 - the settings in `/etc/cubiko-mcp.env`, readable only by root, with a random access token and the Cubiko's USB device
 - a service that starts on every boot
+- a rule that keeps ModemManager from using the Cubiko's USB port
 
 ### 3. Check the connection
 
@@ -90,8 +113,10 @@ Then ask Claude for the Cubiko's status.
 While the machine is idle, run this on the Pi:
 
 ```bash
-sudo bash /opt/cubiko/app/install.sh
+curl -fsSL https://raw.githubusercontent.com/sergio-miranda-usa/cubiko-mcp/main/install.sh | sudo bash
 ```
+
+Then restart Claude Code, so that it sees new tools.
 
 ## Develop without a machine
 
@@ -101,4 +126,4 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 .venv/bin/cubiko-mcp simulate
 ```
 
-`simulate` prints a `CUBIKO_DEVICE` value to use in place of the USB device. The simulator's settings are invented and are not the Cubiko's real values.
+`simulate` prints a `CUBIKO_DEVICE` value to use in place of the USB device. The simulator copies the settings of one real Cubiko and moves faster than the real machine.

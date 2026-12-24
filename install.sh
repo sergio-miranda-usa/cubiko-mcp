@@ -20,6 +20,7 @@ KEY="$HOME_DIR/.ssh/id_ed25519"
 ENV_FILE=/etc/cubiko-mcp.env
 UNIT=/etc/systemd/system/cubiko-mcp.service
 CHECK=/usr/local/bin/cubiko-check
+UDEV_RULES=/etc/udev/rules.d/99-cubiko.rules
 COMPILED=cffi,cryptography,pydantic-core,rpds-py
 
 step() { printf '\n==> %s\n' "$*"; }
@@ -135,6 +136,12 @@ find_device() {
     fi
 }
 
+protect_port() {
+    step "Keeping other programs off the Cubiko's USB port"
+    install -m 644 "$APP/deploy/99-cubiko.rules" "$UDEV_RULES"
+    udevadm control --reload || echo "Restart the Pi to finish this step."
+}
+
 configure() {
     step "Checking the settings file"
     [[ -f "$ENV_FILE" ]] || install -m 600 "$APP/deploy/cubiko-mcp.env.example" "$ENV_FILE"
@@ -213,6 +220,7 @@ main() {
     create_account
     connect_github
     install_app
+    protect_port
     configure
     start_service
     finish

@@ -12,7 +12,7 @@ from cubiko_mcp.machine import CommandRejected, Machine, MachineError, Query
 def test_reads_everything(machine):
     status = machine.status()
     assert status["state"] == "Idle"
-    assert status["work_position"] == {"X": 10.0, "Y": 5.0, "Z": 15.0, "A": 0.0}
+    assert status["work_position"] == {"X": 0.0, "Y": 0.0, "Z": 0.0, "A": 0.0}
     # The next report has no offset in it, so the remembered one is used.
     assert machine.status()["work_position"] == status["work_position"]
     assert {"$100", "$130"} <= {s["setting"] for s in machine.settings()}
@@ -30,7 +30,7 @@ def test_only_known_queries_reach_the_machine(machine, simulator):
 
 
 def test_the_query_list_has_not_grown():
-    # Adding anything here means the server is no longer obviously read-only.
+    # Queries are sent without approval, so each one must be read-only.
     assert {q.value for q in Query} == {b"?", b"$$\n", b"$I\n", b"$G\n", b"$#\n"}
 
 
@@ -86,7 +86,7 @@ def test_check_prints_everything_it_could_read(simulator, monkeypatch, capsys):
         cli._check()
     output = capsys.readouterr().out
     assert "firmware: FAILED: The machine rejected $I" in output
-    assert "offsets: {" in output and "< $130=145.000" in output
+    assert "offsets: {" in output and "< $130=152.000" in output
 
 
 def test_missing_device():

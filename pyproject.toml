@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cubiko-mcp"
-version = "0.1.0"
-description = "Read-only MCP server for the Genmitsu Cubiko CNC router"
+version = "0.2.0"
+description = "MCP server for the Genmitsu Cubiko CNC router"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["mcp>=2.4,<3", "pyserial>=3.5,<4", "uvicorn>=0.30"]
