@@ -49,6 +49,8 @@ ALARMS = {
 }
 
 ERRORS = {
+    1: "The command did not start with a letter GRBL expects.",
+    2: "A number was missing or badly written. Some firmware also answers this to a command it does not know.",
     3: "The command was not recognised or is not supported.",
     5: "Homing is not enabled in the settings.",
     7: "Reading saved settings failed, so defaults were restored.",

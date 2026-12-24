@@ -8,6 +8,7 @@ alarm or change a setting, and `_send` refuses anything that is not a `Query`.
 import logging
 import threading
 import time
+from collections import deque
 from enum import Enum
 from typing import Any
 
@@ -31,6 +32,10 @@ class MachineError(RuntimeError):
     """The machine could not be read. The message is safe to show to the user."""
 
 
+class CommandRejected(MachineError):
+    """The machine answered a query with an error."""
+
+
 class Machine:
     def __init__(self, config: MachineConfig, *, timeout: float = 3.0, settle: float = 2.0) -> None:
         self._config = config
@@ -43,6 +48,8 @@ class Machine:
         self._last_alarm: dict[str, Any] | None = None
         self._banner: str | None = None
         self._reset_on_connect = False
+        # The latest raw traffic, for diagnosing a machine that answers unexpectedly.
+        self.transcript: deque[str] = deque(maxlen=500)
 
     def close(self) -> None:
         with self._lock:
@@ -128,6 +135,7 @@ class Machine:
         if not isinstance(query, Query):
             raise TypeError("Only read-only queries can be sent to the machine")
         assert self._port is not None
+        self.transcript.append(f"> {query.value.decode().strip()}")
         self._port.write(query.value)
 
     def _read_line(self, deadline: float) -> str | None:
@@ -138,7 +146,8 @@ class Machine:
                 return None
             self._buffer += self._port.read(256 if self._port.in_waiting > 1 else 1)
         raw, self._buffer = self._buffer.split(b"\n", 1)
-        line = raw.decode("ascii", errors="replace").strip()
+        line = raw.decode("ascii", errors="backslashreplace").strip()
+        self.transcript.append(f"< {line}")
         if line.startswith("Grbl "):
             self._banner = line
             self._reset_on_connect = True
@@ -171,6 +180,15 @@ class Machine:
         state = self._status()["state"]
         if state not in ("Idle", "Alarm"):
             raise MachineError(f"The machine is in state {state}. Try again when it is idle.")
+        try:
+            return self._ask(query)
+        except CommandRejected:
+            # Bytes left on the line from before we connected would spoil the first command.
+            # The error clears them, so the same query again shows whether it is really refused.
+            log.info("%s was rejected, asking once more", query.name)
+            return self._ask(query)
+
+    def _ask(self, query: Query) -> list[str]:
         self._send(query)
         deadline = time.monotonic() + self._timeout
         lines: list[str] = []
@@ -179,7 +197,9 @@ class Machine:
                 return lines
             code = grbl.parse_code(line)
             if code and code[0] == "error":
-                raise MachineError(f"The machine answered error {code[1]}: {code[2]}")
+                raise CommandRejected(
+                    f"The machine rejected {query.value.decode().strip()} with error {code[1]}: {code[2]}"
+                )
             if line and grbl.parse_status(line) is None:
                 lines.append(line)
         self._drop()

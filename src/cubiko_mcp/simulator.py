@@ -25,6 +25,8 @@ class Simulator(socketserver.ThreadingTCPServer):
         self.state = "Idle"
         self.alarm: int | None = None
         self.silent = False
+        self.rejected: set[str] = set()
+        self.leftover = b""
         self.received = bytearray()
         self.reports = 0
 
@@ -45,6 +47,8 @@ class Simulator(socketserver.ThreadingTCPServer):
     def reply(self, command: str) -> bytes:
         if self.state not in ("Idle", "Alarm"):
             return b"error:8\r\n"
+        if command in self.rejected:
+            return b"error:2\r\n"
         if command == "$$":
             lines = [f"${key}={value}" for key, value in SETTINGS.items()]
         elif command == "$I":
@@ -65,7 +69,7 @@ class _Handler(socketserver.BaseRequestHandler):
         self.request.sendall(BANNER)
         if self.server.alarm is not None:
             self.request.sendall(f"ALARM:{self.server.alarm}\r\n".encode())
-        line = b""
+        line = self.server.leftover
         while data := self.request.recv(256):
             self.server.received += data
             if self.server.silent:

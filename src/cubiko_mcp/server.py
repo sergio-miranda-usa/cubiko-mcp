@@ -103,8 +103,11 @@ def build_server(machine: Machine, backup_dir: Path) -> MCPServer:
     )
     def backup_settings() -> dict[str, Any]:
         """Save a copy of all GRBL settings to a new file on the Pi. Changes nothing on the machine."""
-        firmware = read(machine.firmware)
         settings = read(machine.settings)
+        try:
+            firmware = machine.firmware()
+        except MachineError as error:
+            firmware = {"error": str(error)}  # The settings are still worth saving.
         try:
             path = save_backup(backup_dir, settings, firmware)
         except OSError as error:

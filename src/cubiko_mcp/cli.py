@@ -24,11 +24,29 @@ def _ports() -> None:
 
 def _check() -> None:
     machine = Machine(load_machine())
+    reads = {
+        "status": machine.status,
+        "firmware": machine.firmware,
+        "settings": machine.settings,
+        "active modes": machine.modes,
+        "offsets": machine.offsets,
+    }
+    failed = []
     try:
-        result = {"status": machine.status(), "firmware": machine.firmware(), "settings": machine.settings()}
+        # One rejected command must not hide the answers to the others.
+        for name, read in reads.items():
+            try:
+                result = json.dumps(read())
+            except MachineError as error:
+                failed.append(name)
+                result = f"FAILED: {error}"
+            print(f"{name}: {result}", flush=True)
     finally:
         machine.close()
-    print(json.dumps(result, indent=2))
+        print("\nRaw traffic (> sent, < received):")
+        print("\n".join(machine.transcript))
+    if failed:
+        sys.exit(f"\ncubiko-mcp: could not read: {', '.join(failed)}. Everything else worked.")
 
 
 def _simulate(port: int) -> None:

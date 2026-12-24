@@ -4,8 +4,9 @@ import tty
 
 import pytest
 
+from cubiko_mcp import cli
 from cubiko_mcp.config import MachineConfig
-from cubiko_mcp.machine import Machine, MachineError, Query
+from cubiko_mcp.machine import CommandRejected, Machine, MachineError, Query
 
 
 def test_reads_everything(machine):
@@ -62,6 +63,30 @@ def test_silent_machine_then_recovery(machine, simulator):
         machine.status()
     simulator.silent = False
     assert machine.status()["state"] == "Idle"
+
+
+def test_rejected_command_is_named_and_others_still_work(machine, simulator):
+    simulator.rejected = {"$I"}
+    with pytest.raises(CommandRejected, match=r"rejected \$I with error 2"):
+        machine.firmware()
+    assert machine.settings()
+    assert "< error:2" in machine.transcript
+
+
+def test_leftover_bytes_only_cost_one_retry(machine, simulator):
+    simulator.leftover = b"$junk"
+    assert machine.firmware()["info"]
+    assert list(machine.transcript).count("> $I") == 2
+
+
+def test_check_prints_everything_it_could_read(simulator, monkeypatch, capsys):
+    simulator.rejected = {"$I"}
+    monkeypatch.setenv("CUBIKO_DEVICE", simulator.device)
+    with pytest.raises(SystemExit, match="could not read: firmware"):
+        cli._check()
+    output = capsys.readouterr().out
+    assert "firmware: FAILED: The machine rejected $I" in output
+    assert "offsets: {" in output and "< $130=145.000" in output
 
 
 def test_missing_device():
