@@ -28,6 +28,7 @@ MAX_SECONDS = 240  # some clients give up on a tool call that is silent for five
 PLAN_LIFETIME = 30 * 60
 CALIPER_ERROR = 0.05
 LARGEST_CORRECTION = 0.02
+MOVING = ("home", "test", "move", "distance", "backlash", "probe", "map")
 STEPS_SETTING = {"X": "$100", "Y": "$101", "Z": "$102"}
 
 
@@ -440,6 +441,8 @@ class Runner:
         self._machine.clear_stop()
         if plan.start is not None and self._machine.position() != plan.start:
             raise MachineError("The machine is no longer where it was when this was planned. Make a new plan.")
+        if plan.kind in MOVING:
+            self._machine.check_link()
         self._plan, self._next, self._readings = plan, 0, []
         return self._continue()
 

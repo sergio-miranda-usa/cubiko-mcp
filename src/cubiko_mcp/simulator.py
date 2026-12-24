@@ -9,6 +9,7 @@ import re
 import socketserver
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 BANNER = b"\r\nGrbl 1.1f ['$' for help]\r\n"
@@ -43,6 +44,7 @@ class Simulator(socketserver.ThreadingTCPServer):
         self.switches = ""  # limit switches pressed by hand
         self.clip = False  # held against the tool by hand
         self.spindle = 0
+        self.feed = 0.0
         self.reports = 0
         self.received = bytearray()
         self.commands: list[str] = []
@@ -53,6 +55,8 @@ class Simulator(socketserver.ThreadingTCPServer):
         self.rejected: set[str] = set()
         self.garbled: set[int] = set()  # answers to spoil, counted from now
         self.leftover = b""
+        self.alter_command: Callable[[str], str] | None = None  # garbles what the machine receives
+        self.alter_report: Callable[[str], str] | None = None  # garbles status reports
         self.lost_mm = 0.0  # end each jog this far short
         self.wrong_way = False
         self.home_position = 0.0
@@ -83,7 +87,9 @@ class Simulator(socketserver.ThreadingTCPServer):
         pressed = ("P" if self.touching else "") + self.switches
         pins = f"|Pn:{pressed}" if pressed else ""
         extra = f"|WCO:0.000,0.000,{self.work_z:.3f},0.000" if self.reports % 10 == 1 else ""
-        return f"<{self.state}|MPos:{x:.3f},{y:.3f},{z:.3f},0.000|Bf:35,254|FS:0,{self.spindle}{pins}{extra}>\r\n".encode()
+        position = f"MPos:{x:.3f},{y:.3f},{z:.3f},0.000"
+        report = f"<{self.state}|{position}|Bf:35,254|FS:{self.feed:g},{self.spindle}{pins}{extra}>"
+        return (self.alter_report(report) if self.alter_report else report).encode() + b"\r\n"
 
     def reply(self, command: str) -> list[str]:
         """Answer a command that finishes at once."""
@@ -167,6 +173,8 @@ class _Handler(socketserver.BaseRequestHandler):
     def _command(self, command: str) -> None:
         sim = self.server
         sim.commands.append(command)
+        if sim.alter_command:
+            command = sim.alter_command(command)
         if command in sim.rejected:
             self.send(b"error:2\r\n")
             return
@@ -192,6 +200,13 @@ class _Handler(socketserver.BaseRequestHandler):
 
     def _travel(self, target: dict[str, float], feed: float, *, until_touch: bool = False) -> str:
         """Move in small steps. Returns why it ended."""
+        self.server.feed = feed
+        try:
+            return self._step(target, feed, until_touch)
+        finally:
+            self.server.feed = 0.0
+
+    def _step(self, target: dict[str, float], feed: float, until_touch: bool) -> str:
         sim = self.server
         start, begun = dict(sim.position), time.monotonic()
         length = max(abs(target[axis] - start[axis]) for axis in target)

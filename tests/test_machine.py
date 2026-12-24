@@ -76,7 +76,7 @@ def test_rejected_command_is_named_and_others_still_work(machine, simulator):
 def test_leftover_bytes_only_cost_one_retry(machine, simulator):
     simulator.leftover = b"$junk"
     assert machine.firmware()["info"]
-    assert list(machine.transcript).count("> $I") == 2
+    assert list(machine.transcript).count("> $I") == 3  # rejected, answered, confirmed
 
 
 def test_check_prints_everything_it_could_read(simulator, monkeypatch, capsys):

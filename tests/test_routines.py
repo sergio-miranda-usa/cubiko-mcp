@@ -381,6 +381,89 @@ def test_failed_homing_and_its_plan_mention_motor_power(machine, planner, runner
         start(runner, plan)
 
 
+# A garbled USB line
+
+
+def once(change, after=0):
+    """Apply a change to one line only."""
+    seen = []
+
+    def alter(line):
+        changed = change(line)
+        if changed != line:
+            seen.append(line)
+            if len(seen) == after + 1:
+                return changed
+        return line
+
+    return alter
+
+
+@pytest.mark.parametrize(
+    ("right", "wrong", "message"),
+    [
+        ("X20.000", "X90.000", "left the approved path"),
+        ("X20.000", "Y20.000", "left the approved path"),
+        ("F300", "F700", "faster than approved"),
+        ("X20.000", "X10.000", "was sent to"),
+        ("$J=", "$j_", "rejected"),
+    ],
+)
+def test_a_garbled_move_is_caught(homed, runner, simulator, right, wrong, message):
+    simulator.speed = 10
+    simulator.alter_command = lambda command: command.replace(right, wrong)
+    with pytest.raises(MachineError, match=message):
+        start(runner, homed.move_to(20, 0))
+    assert max(simulator.position.values()) < 45
+    assert simulator.state == "Idle"
+
+
+def test_one_garbled_report_does_not_end_a_good_move(homed, runner, simulator):
+    simulator.speed = 10
+    plan = homed.move_to(20, 0)
+    for change in (("<Jog|MPos:", "<Jog|MPos:9"), ("<Jog|MPos", "<Jog|MPxs"), ("<Jog|", "<J#g|"), ("FS:300", "FS:3000")):
+        simulator.alter_report = once(lambda line, change=change: line.replace(*change), after=3)
+        assert start(runner, plan)["finished"]
+        start(runner, homed.move_to(0, 0))
+        plan = homed.move_to(20, 0)
+
+
+def test_reports_that_stay_garbled_stop_the_move(homed, runner, simulator):
+    simulator.speed = 5
+    simulator.alter_report = lambda line: line.replace("<Jog|MPos", "<Jog|MPxs")
+    with pytest.raises(MachineError, match="stopped reporting"):
+        start(runner, homed.move_to(140, 0))
+    assert simulator.position["X"] < 100 and simulator.state == "Idle"
+
+
+def test_an_unexpected_error_while_watching_still_stops_the_move(homed, machine, runner, simulator, monkeypatch):
+    simulator.speed = 5
+    monkeypatch.setattr(machine, "_problem", lambda *_: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        start(runner, homed.move_to(140, 0))
+    assert simulator.position["X"] < 60 and simulator.state == "Idle"
+
+
+def test_a_garbled_line_test_blocks_the_routine(homed, runner, simulator):
+    plan = homed.move_to(20, 0)
+    simulator.garbled = {8}
+    with pytest.raises(MachineError, match="nothing was moved.*instead of"):
+        start(runner, plan)
+    assert not moves(simulator)
+
+
+def test_a_garbled_setting_change_is_noticed(homed, runner, simulator):
+    simulator.alter_command = lambda command: command.replace("$20=1", "$21=0")
+    with pytest.raises(MachineError, match=r"Other settings changed.*\$21"):
+        start(runner, homed.soft_limits(True))
+
+
+def test_a_garbled_answer_is_asked_again(machine, simulator):
+    machine.status()
+    simulator.garbled = {1}
+    assert machine.firmware()["info"]["OPT"] == "VMZ0L,35,254"
+
+
 # Stopping
 
 

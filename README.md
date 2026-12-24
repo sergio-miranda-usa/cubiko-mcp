@@ -12,6 +12,7 @@ It cannot start the spindle, send free-form G-code or run jobs. Everything it ca
 - You approve every routine in Claude Code, in a prompt that lists each step. The server refuses steps that are not word for word its own plan. A plan runs once.
 - Nothing moves until the USB line test has passed, the approval test has run, and the machine has been homed since it was last connected or reset.
 - Moves stay inside the smaller of the machine's own travel and SainSmart's 145 x 110 x 40 mm, at up to 300 mm/min (100 for Z). Homing uses the machine's own speeds.
+- The USB link has no error checking of its own, so the server tests it before each routine, asks for every answer twice, and stops a move that leaves its path or goes too fast. A garbled move can still go a few millimetres off before it stops.
 - The reported position is checked during and after each move. A wrong position, a lost connection, an alarm or a restart ends the routine. The machine has no position sensors, so it cannot tell when a motor skipped steps. Watch it.
 
 The approval prompt is Claude Code's own, which it shows on every call, in every permission mode, [also over Remote Control](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool). Other clients are refused, but by name only. Any program that has the access token could claim to be Claude Code, so keep the token private, and don't approve shell commands that contact this server directly.

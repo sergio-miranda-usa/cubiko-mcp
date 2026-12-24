@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 POSITION_TOLERANCE = 0.02
 CORRIDOR_MARGIN = 0.5
+QUICK_LINK_ROUNDS = 60
 HOMING_IDLE_LIMIT = 30 * 60
 PROBE_CHECK_LIMIT = 10 * 60
 
@@ -88,6 +89,7 @@ class Machine:
         self._write_lock = threading.Lock()
         self._stop = threading.Event()
         self._phase: str | None = None
+        self._halted = False
         self._port: serial.SerialBase | None = None
         self._buffer = b""
         self._offset: dict[str, float] | None = None
@@ -156,12 +158,23 @@ class Machine:
                 except CommandRejected as error:
                     faults.append(str(error))
                     continue
-                if answer != expected.setdefault(query, answer):
-                    faults.append(f"{query.value.decode().strip()} gave a different answer in round {number + 1}")
+                usual = expected.setdefault(query, answer)
+                if answer != usual:
+                    sent = query.value.decode().strip()
+                    faults.append(f"{sent} gave a different answer in round {number + 1}: {answer} instead of {usual}")
             self._session.link_tested = not faults
             return {"passed": not faults, "queries": rounds * 2, "faults": faults[:10], "fault_count": len(faults)}
 
         return self._locked(test)
+
+    def check_link(self) -> None:
+        """A quick connection test, run before each approved routine that moves the machine."""
+        result = self.test_link(QUICK_LINK_ROUNDS)
+        if not result["passed"]:
+            raise MachineError(
+                f"The USB connection garbled a reply, so nothing was moved: {result['faults'][0]}. Check the USB cable "
+                "and run test_connection until it passes."
+            )
 
     def watch_probe(self, seconds: float) -> dict[str, Any]:
         """Watch the probe input until it has been seen both open and touching."""
@@ -262,7 +275,7 @@ class Machine:
             except LimitError as error:
                 raise MachineError(str(error)) from error
             self._run("home", "$H", timeout=240)
-            position = self._xyz(self._status())
+            position = self._xyz(self._still_status())
             if any(abs(value) > 0.05 for value in position.values()):
                 raise MachineError(
                     f"Homing finished, but the position is {position} instead of zero. The travel range can't be "
@@ -326,9 +339,12 @@ class Machine:
             values, _, success = result.partition(":")
             if success != "1":
                 raise MachineError("The probe did not report a contact.")
+            position = self._xyz(self._still_status())
+            stored = grbl.parse_bracketed(self._idle_query(Query.OFFSETS)).get("PRB", "")
+            if stored != result:
+                raise MachineError(f"The probe result was garbled: {result!r}, then {stored!r}. Probe again.")
             contact = float(values.split(",")[2])
-            position = self._xyz(self._status())
-            if not goal["Z"] <= position["Z"] <= contact + POSITION_TOLERANCE:
+            if not contact - 0.5 <= position["Z"] <= contact + POSITION_TOLERANCE:
                 self._session.envelope = None
                 raise MachineError("The position after probing does not match the contact point. Home the machine again.")
             self._remember(position)
@@ -352,11 +368,18 @@ class Machine:
         """Change one allowed setting and read it back. Returns the previous value."""
 
         def run() -> str:
-            previous = self._setting(setting)
+            before = self._all_settings()
+            previous = before.get(setting)
             if previous != expected:
                 raise MachineError(f"{setting} is now {previous}, not {expected} as approved. Make a new plan.")
             self._run("setting", f"{setting}={value}", timeout=self._timeout)
-            if float(self._setting(setting)) != float(value):
+            after = self._all_settings()
+            # A garbled command could change a different setting, so compare all of them.
+            others = {name: (old, after.get(name)) for name, old in before.items() if after.get(name) != old}
+            others.pop(setting, None)
+            if others:
+                raise MachineError(f"Other settings changed too (old, new): {others}. Put them back before moving.")
+            if float(after[setting]) != float(value):
                 raise MachineError(f"{setting} did not read back as {value}.")
             if setting != "$20":
                 self._session.envelope = None  # Positions are scaled by steps per mm.
@@ -392,7 +415,7 @@ class Machine:
 
     def _locked(self, action: Callable[[], Any]) -> Any:
         if not self._lock.acquire(timeout=1.0):
-            raise MachineError("The machine is busy with a move. Use get_status or stop, or try again when it is done.")
+            raise MachineError("Another request is using the machine. Use get_status or stop, or try again when it is done.")
         try:
             return self._guarded(action)
         finally:
@@ -463,6 +486,7 @@ class Machine:
             if self._stop.is_set():
                 raise Stopped("Stopped before the next move.")
             self._phase = kind
+            self._halted = False
             self._write(line.encode() + b"\n", line)
 
     def _write_stop(self, byte: bytes) -> None:
@@ -529,12 +553,30 @@ class Machine:
         if state not in ("Idle", "Alarm"):
             raise MachineError(f"The machine is in state {state}. Try again when it is idle.")
         try:
-            return self._ask(query)
+            answer = self._ask(query)
         except CommandRejected:
             # Bytes left on the line from before we connected would spoil the first command.
             # The error clears them, so the same query again shows whether it is really refused.
             log.info("%s was rejected, asking once more", query.name)
-            return self._ask(query)
+            answer = self._ask(query)
+        # GRBL has no checksums, so an answer only counts when it comes back the same twice.
+        for _ in range(3):
+            again = self._ask(query)
+            if again == answer:
+                return answer
+            log.warning("%s gave two different answers", query.name)
+            answer = again
+        raise MachineError("The machine keeps giving different answers to the same question. Check the USB cable.")
+
+    def _still_status(self) -> dict[str, Any]:
+        """The status, once two reports in a row agree on the state and position."""
+        report = self._status()
+        for _ in range(5):
+            again = self._status()
+            if all(again.get(key) == report.get(key) for key in ("state", "machine_position")):
+                return again
+            report = again
+        raise MachineError("The machine's position keeps changing between reports.")
 
     def _ask(self, query: Query) -> list[str]:
         self._send(query)
@@ -568,7 +610,7 @@ class Machine:
 
     def _ready(self) -> dict[str, float]:
         """Check that the machine can be moved, and return where it is."""
-        report = self._status()
+        report = self._still_status()
         if report["state"] != "Idle":
             raise MachineError(f"The machine is in state {report['state']}. It must be idle before it is moved.")
         _ = self.envelope  # raises if not homed
@@ -584,18 +626,15 @@ class Machine:
         return position
 
     def _arrived(self, goal: dict[str, float]) -> dict[str, float]:
-        position = self._xyz(self._status())
+        position = self._xyz(self._still_status())
         if any(abs(position[axis] - goal[axis]) > POSITION_TOLERANCE for axis in "XYZ"):
             self._session.envelope = None
             raise MachineError(f"The machine reports {position} but was sent to {goal}. Home it again.")
         self._remember(position)
         return position
 
-    def _setting(self, name: str) -> str:
-        for item in grbl.parse_settings(self._idle_query(Query.SETTINGS)):
-            if item["setting"] == name:
-                return item["value"]
-        raise MachineError(f"The machine did not report {name}.")
+    def _all_settings(self) -> dict[str, str]:
+        return {item["setting"]: item["value"] for item in grbl.parse_settings(self._idle_query(Query.SETTINGS))}
 
     def _g54_z(self) -> float:
         return float(grbl.parse_bracketed(self._idle_query(Query.OFFSETS))["G54"].split(",")[2])
@@ -612,7 +651,15 @@ class Machine:
         """Send one command and watch it to the end. Any surprise stops the machine."""
         try:
             self._send_command(kind, line)
-            return self._watch(kind, line, timeout, corridor, may_touch)
+            try:
+                return self._watch(kind, line, timeout, corridor, may_touch)
+            except (serial.SerialException, OSError):
+                raise
+            except Exception:
+                # Never leave a move unwatched, whatever went wrong while watching it.
+                if self._moving_kind(kind) and not self._halted:
+                    self._halt(kind)
+                raise
         except (serial.SerialException, OSError):
             # The controller may still be moving. Try to stop it even if the port looks broken.
             try:
@@ -622,6 +669,10 @@ class Machine:
             raise
         finally:
             self._phase = None
+
+    @staticmethod
+    def _moving_kind(kind: str) -> bool:
+        return kind in ("home", "jog", "probe")
 
     def _watch(
         self,
@@ -636,7 +687,9 @@ class Machine:
         replies: list[str] = []
         acknowledged = False
         idle_reports = 0
+        suspicions = 0
         moving = corridor is not None
+        fastest = float(line.rsplit("F", 1)[1]) * 1.2 + 10 if moving else 0.0
         while True:
             now = time.monotonic()
             if self._stop.is_set():
@@ -669,27 +722,50 @@ class Machine:
             if report is None:
                 replies.append(reply)
                 continue
-            heard = time.monotonic()
             if corridor is None:
                 continue
-            position = self._xyz(report)
-            low, high = corridor
-            for axis in "XYZ":
-                least, most = sorted((low[axis], high[axis]))
-                if not least - CORRIDOR_MARGIN <= position[axis] <= most + CORRIDOR_MARGIN:
+            if not report.get("machine_position"):
+                continue  # Garbled. If this goes on, the silence limit above stops the move.
+            heard = time.monotonic()
+            problem = self._problem(report, corridor, fastest, may_touch)
+            if problem:
+                # One garbled report must not end a good move, so ask again at once and believe the second.
+                suspicions += 1
+                if suspicions == 2:
                     self._halt(kind)
                     self._session.envelope = None
-                    raise MachineError(f"{axis} left the approved path at {position[axis]} mm, so the move was stopped.")
-            if not may_touch and "P" in report.get("active_input_pins", ""):
-                self._halt(kind)
-                raise MachineError("The probe clip touched something during a travel move, so the move was stopped.")
+                    raise MachineError(f"{problem}, so the move was stopped. Home the machine again.")
+                next_poll = 0.0
+                continue
+            suspicions = 0
             # A report can cross with the acknowledgement, so wait for two idle ones after it.
             idle_reports = idle_reports + 1 if acknowledged and report["state"] == "Idle" else 0
             if idle_reports == 2:
                 return replies
 
+    def _problem(
+        self,
+        report: dict[str, Any],
+        corridor: tuple[dict[str, float], dict[str, float]],
+        fastest: float,
+        may_touch: bool,
+    ) -> str | None:
+        """Say what is wrong with a move, going by one status report."""
+        position = self._xyz(report)
+        low, high = corridor
+        for axis in "XYZ":
+            least, most = sorted((low[axis], high[axis]))
+            if not least - CORRIDOR_MARGIN <= position[axis] <= most + CORRIDOR_MARGIN:
+                return f"{axis} left the approved path at {position[axis]} mm"
+        if (report.get("feed_rate") or 0.0) > fastest:
+            return f"The machine moved at {report['feed_rate']:g} mm/min, faster than approved"
+        if not may_touch and "P" in report.get("active_input_pins", ""):
+            return "The probe clip touched something during a travel move"
+        return None
+
     def _halt(self, kind: str) -> None:
         """Bring the machine to a stop. A cancelled jog keeps its position, a reset does not."""
+        self._halted = True
         if kind == "jog":
             self._write_stop(JOG_CANCEL)
             deadline = time.monotonic() + 1.0
