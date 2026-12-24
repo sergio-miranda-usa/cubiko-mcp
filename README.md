@@ -21,23 +21,9 @@ All except `get_status` need the machine to be idle or in alarm.
 
 ## Install on the Pi
 
-In Raspberry Pi Imager, choose the current Raspberry Pi OS Lite image that fits your board, set the hostname to `cubiko-pi`, and turn on SSH.
+These steps are for a Raspberry Pi 5. For a Pi 2, read [the differences](#using-a-pi-2-instead) first.
 
-| Board | Image |
-| --- | --- |
-| Pi 2 Model B | Raspberry Pi OS Lite (32-bit) |
-| Pi 3, 4, 5, Zero 2 W | Raspberry Pi OS Lite (64-bit) |
-
-#### Pi 2 only
-
-Skip this part on a Pi 5 or any other board with the 64-bit image.
-
-A Pi 2 has no built-in Wi-Fi, so connect it to your router by Ethernet or add a USB Wi-Fi adapter. The 32-bit install also downloads a prebuilt package from [piwheels](https://www.piwheels.org). Check that `/etc/pip.conf` lists it, and [create the file](https://piwheels.org/faq.html) if it doesn't:
-
-```ini
-[global]
-extra-index-url=https://www.piwheels.org/simple
-```
+In Raspberry Pi Imager, choose **Raspberry Pi OS Lite (64-bit)**. In its settings, set the hostname to `cubiko-pi`, create your user, add your Wi-Fi if you aren't using Ethernet, and turn on SSH.
 
 ### 1. Create the account and its GitHub key
 
@@ -96,6 +82,17 @@ systemctl status cubiko-mcp
 ```
 
 The service does not contact the Cubiko until Claude first uses a tool. It then keeps the USB connection, so stop it with `sudo systemctl stop cubiko-mcp` before using another program such as UGS. Logs are in `journalctl -u cubiko-mcp`.
+
+### Using a Pi 2 instead
+
+- Choose **Raspberry Pi OS Lite (32-bit)**.
+- A Pi 2 has no built-in Wi-Fi, so use Ethernet or a USB Wi-Fi adapter.
+- Before step 2, check that `/etc/pip.conf` lists [piwheels](https://www.piwheels.org), which supplies one of the prebuilt packages. If it doesn't, [create the file](https://piwheels.org/faq.html):
+
+```ini
+[global]
+extra-index-url=https://www.piwheels.org/simple
+```
 
 ## Connect Claude Code
 
