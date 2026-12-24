@@ -1,0 +1,8 @@
+#!/bin/sh
+# Connects to the Cubiko once and prints its status, firmware and settings.
+# Read-only, but opening USB may restart the controller: use it while idle.
+[ "$(id -u)" -eq 0 ] || { echo "Run this with sudo: sudo cubiko-check" >&2; exit 1; }
+exec systemd-run --quiet --pipe --wait --collect \
+    --property=User=cubiko --property=SupplementaryGroups=dialout \
+    --property=EnvironmentFile=/etc/cubiko-mcp.env \
+    /opt/cubiko/venv/bin/cubiko-mcp check

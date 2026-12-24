@@ -21,99 +21,56 @@ All except `get_status` need the machine to be idle or in alarm.
 
 ## Install on the Pi
 
-Prepare your board with one of the two sections below. The numbered steps after them are the same for both.
+### 1. Prepare the SD card
 
-In Raspberry Pi Imager's settings, set the hostname to `cubiko-pi`, create your user, and turn on SSH.
+In Raspberry Pi Imager, choose the current **Raspberry Pi OS Lite**, based on Debian Trixie, not the Legacy one:
 
-### Pi 5 (also Pi 3, 4 and Zero 2 W)
+| Board | Image |
+| --- | --- |
+| Pi 3, 4, 5, Zero 2 W | 64-bit |
+| Pi 2 Model B | 32-bit. This board has no built-in Wi-Fi, so use Ethernet or a USB adapter |
 
-Choose **Raspberry Pi OS Lite (64-bit)**, the current version based on Debian Trixie, not the Legacy one. Add your Wi-Fi in Imager's settings if you aren't using Ethernet. Then go to step 1.
+In Imager's settings, create your user, add your Wi-Fi if you need it, and turn on SSH.
 
-### Pi 2 Model B
+### 2. Run the installer
 
-Choose **Raspberry Pi OS Lite (32-bit)**, the current version based on Debian Trixie, not the Legacy one. This board has no built-in Wi-Fi, so use Ethernet or a USB Wi-Fi adapter.
-
-One prebuilt package for 32-bit boards comes from [piwheels](https://www.piwheels.org). After the first boot, run `cat /etc/pip.conf`. It should contain the lines below. If the file is missing, create it with `sudo nano /etc/pip.conf`:
-
-```ini
-[global]
-extra-index-url=https://www.piwheels.org/simple
-```
-
-Then go to step 1.
-
-### 1. Create the account and its GitHub key
+Connect the Cubiko's USB cable and switch it on. Download [`install.sh`](install.sh) to your computer, then run this there, with your Pi's user and host name:
 
 ```bash
-sudo apt update && sudo apt install -y git python3-venv
-sudo useradd --system --create-home --home-dir /opt/cubiko --groups dialout cubiko
-sudo -H -u cubiko mkdir -m 700 /opt/cubiko/.ssh
-sudo -H -u cubiko ssh-keygen -t ed25519 -N "" -C cubiko-pi -f /opt/cubiko/.ssh/id_ed25519
-sudo cat /opt/cubiko/.ssh/id_ed25519.pub
+scp install.sh USER@PI: && ssh -t USER@PI sudo bash install.sh
 ```
 
-On GitHub, open this repo's **Settings > Deploy keys > Add deploy key**. Paste the line printed above and leave **Allow write access** unticked.
+The repo is private, so the first time it shows you a key and the GitHub page to paste it into. It is a read-only deploy key: leave **Allow write access** unticked. Everything else is automatic.
 
-### 2. Install the server
+You can run the installer again at any time. It keeps an existing account, key, token and settings, and adds only what is missing. It never opens the connection to the Cubiko. It sets up:
 
-The first command asks you to confirm GitHub's host key. Compare it with [GitHub's published fingerprints](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) before typing `yes`.
+- a `cubiko` account with the server in `/opt/cubiko`
+- the settings in `/etc/cubiko-mcp.env`, readable only by root, with a random access token and the Cubiko's USB device
+- a service that starts on every boot
 
-```bash
-sudo -H -u cubiko git clone git@github.com:sergio-miranda-usa/cubiko-mcp.git /opt/cubiko/app
-sudo -H -u cubiko python3 -m venv /opt/cubiko/venv
-sudo -H -u cubiko /opt/cubiko/venv/bin/pip install --only-binary cffi,cryptography,pydantic-core,rpds-py /opt/cubiko/app
-```
-
-`--only-binary` makes the install stop with an error if a prebuilt package is missing, instead of compiling it for a long time on the Pi.
-
-### 3. Configure it
-
-Connect the Cubiko's USB cable and switch the machine on. List the serial devices, which does not open them:
-
-```bash
-sudo -u cubiko /opt/cubiko/venv/bin/cubiko-mcp ports
-openssl rand -hex 32
-sudo install -m 600 /opt/cubiko/app/deploy/cubiko-mcp.env.example /etc/cubiko-mcp.env
-sudo nano /etc/cubiko-mcp.env
-```
-
-Set `CUBIKO_DEVICE` to the `/dev/serial/by-id/...` name and `CUBIKO_TOKEN` to the random value.
-
-### 4. Check the connection
+### 3. Check the connection
 
 Do this while the machine is idle, with no job running and the emergency stop within reach. Opening USB may make the controller restart, which would end a running job.
 
 ```bash
-sudo -u cubiko env CUBIKO_DEVICE=/dev/serial/by-id/YOUR_DEVICE /opt/cubiko/venv/bin/cubiko-mcp check
+sudo cubiko-check
 ```
 
 It connects once, prints the status, firmware and settings, and disconnects. Nothing should move.
 
-### 5. Start it on every boot
-
-```bash
-sudo cp /opt/cubiko/app/deploy/cubiko-mcp.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now cubiko-mcp
-systemctl status cubiko-mcp
-```
-
-The service does not contact the Cubiko until Claude first uses a tool. It then keeps the USB connection, so stop it with `sudo systemctl stop cubiko-mcp` before using another program such as UGS. Logs are in `journalctl -u cubiko-mcp`.
+After that, the service does not contact the Cubiko until Claude first uses a tool. It then keeps the USB connection, so stop it with `sudo systemctl stop cubiko-mcp` before running another check or using another program such as UGS. Logs are in `journalctl -u cubiko-mcp`.
 
 ## Connect Claude Code
 
-On your computer, open a tunnel and leave it running:
+The installer ends by printing these two commands with your details filled in. Run them on your computer:
 
 ```bash
-ssh -N -L 8765:127.0.0.1:8765 YOUR_PI_USER@cubiko-pi.local
-```
-
-In another terminal, add the server with the token from step 3:
-
-```bash
+ssh -fN -L 8765:127.0.0.1:8765 USER@PI
 claude mcp add --transport http cubiko http://127.0.0.1:8765/mcp \
   --header "Authorization: Bearer YOUR_TOKEN"
 ```
+
+The first opens a tunnel in the background and is needed again after your computer restarts. The second is needed once.
 
 Then ask Claude for the Cubiko's status.
 
@@ -130,13 +87,11 @@ Then ask Claude for the Cubiko's status.
 
 ## Update
 
-```bash
-sudo -H -u cubiko git -C /opt/cubiko/app pull --ff-only
-sudo -H -u cubiko /opt/cubiko/venv/bin/pip install --upgrade --only-binary cffi,cryptography,pydantic-core,rpds-py /opt/cubiko/app
-sudo systemctl restart cubiko-mcp
-```
+While the machine is idle, run this on the Pi:
 
-Restart only while the machine is idle.
+```bash
+sudo bash /opt/cubiko/app/install.sh
+```
 
 ## Develop without a machine
 
