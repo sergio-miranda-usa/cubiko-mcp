@@ -21,9 +21,26 @@ All except `get_status` need the machine to be idle or in alarm.
 
 ## Install on the Pi
 
-These steps are for a Raspberry Pi 2 Model B. For a newer board, read [the differences](#using-a-newer-pi-instead) first.
+Prepare your board with one of the two sections below. The numbered steps after them are the same for both.
 
-In Raspberry Pi Imager, choose **Raspberry Pi OS Lite (32-bit)**, the current version based on Debian Trixie, not the Legacy one. In its settings, set the hostname to `cubiko-pi`, create your user, and turn on SSH. A Pi 2 has no built-in Wi-Fi, so connect it to your router by Ethernet or add a USB Wi-Fi adapter.
+In Raspberry Pi Imager's settings, set the hostname to `cubiko-pi`, create your user, and turn on SSH.
+
+### Pi 5 (also Pi 3, 4 and Zero 2 W)
+
+Choose **Raspberry Pi OS Lite (64-bit)**, the current version based on Debian Trixie, not the Legacy one. Add your Wi-Fi in Imager's settings if you aren't using Ethernet. Then go to step 1.
+
+### Pi 2 Model B
+
+Choose **Raspberry Pi OS Lite (32-bit)**, the current version based on Debian Trixie, not the Legacy one. This board has no built-in Wi-Fi, so use Ethernet or a USB Wi-Fi adapter.
+
+One prebuilt package for 32-bit boards comes from [piwheels](https://www.piwheels.org). After the first boot, run `cat /etc/pip.conf`. It should contain the lines below. If the file is missing, create it with `sudo nano /etc/pip.conf`:
+
+```ini
+[global]
+extra-index-url=https://www.piwheels.org/simple
+```
+
+Then go to step 1.
 
 ### 1. Create the account and its GitHub key
 
@@ -39,20 +56,7 @@ On GitHub, open this repo's **Settings > Deploy keys > Add deploy key**. Paste t
 
 ### 2. Install the server
 
-One of the prebuilt packages for 32-bit boards comes from [piwheels](https://www.piwheels.org). Check that your Pi is set up to use it:
-
-```bash
-cat /etc/pip.conf
-```
-
-It should contain the lines below. If the file is missing, create it with `sudo nano /etc/pip.conf`:
-
-```ini
-[global]
-extra-index-url=https://www.piwheels.org/simple
-```
-
-Then install the server. The first command asks you to confirm GitHub's host key. Compare it with [GitHub's published fingerprints](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) before typing `yes`.
+The first command asks you to confirm GitHub's host key. Compare it with [GitHub's published fingerprints](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) before typing `yes`.
 
 ```bash
 sudo -H -u cubiko git clone git@github.com:sergio-miranda-usa/cubiko-mcp.git /opt/cubiko/app
@@ -95,10 +99,6 @@ systemctl status cubiko-mcp
 ```
 
 The service does not contact the Cubiko until Claude first uses a tool. It then keeps the USB connection, so stop it with `sudo systemctl stop cubiko-mcp` before using another program such as UGS. Logs are in `journalctl -u cubiko-mcp`.
-
-### Using a newer Pi instead
-
-On a Pi 3, 4, 5 or Zero 2 W, choose **Raspberry Pi OS Lite (64-bit)** and skip the piwheels check in step 2. Everything else is the same.
 
 ## Connect Claude Code
 
