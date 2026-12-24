@@ -23,7 +23,7 @@ All except `get_status` need the machine to be idle or in alarm.
 
 These steps are for a Raspberry Pi 2 Model B. For a newer board, read [the differences](#using-a-newer-pi-instead) first.
 
-In Raspberry Pi Imager, choose **Raspberry Pi OS Lite (32-bit)**. In its settings, set the hostname to `cubiko-pi`, create your user, and turn on SSH. A Pi 2 has no built-in Wi-Fi, so connect it to your router by Ethernet or add a USB Wi-Fi adapter.
+In Raspberry Pi Imager, choose **Raspberry Pi OS Lite (32-bit)**, the current version based on Debian Trixie, not the Legacy one. In its settings, set the hostname to `cubiko-pi`, create your user, and turn on SSH. A Pi 2 has no built-in Wi-Fi, so connect it to your router by Ethernet or add a USB Wi-Fi adapter.
 
 ### 1. Create the account and its GitHub key
 
