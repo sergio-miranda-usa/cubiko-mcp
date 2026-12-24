@@ -21,7 +21,19 @@ All except `get_status` need the machine to be idle or in alarm.
 
 ## Install on the Pi
 
-You need 64-bit Raspberry Pi OS (Bookworm or later, for Python 3.11+) with SSH turned on.
+In Raspberry Pi Imager, choose the current Raspberry Pi OS Lite image that fits your board, set the hostname to `cubiko-pi`, and turn on SSH.
+
+| Board | Image |
+| --- | --- |
+| Pi 2 Model B | Raspberry Pi OS Lite (32-bit) |
+| Pi 3, 4, 5, Zero 2 W | Raspberry Pi OS Lite (64-bit) |
+
+A Pi 2 has no built-in Wi-Fi, so connect it to your router by Ethernet or add a USB Wi-Fi adapter. On a 32-bit image the install downloads some prebuilt packages from [piwheels](https://www.piwheels.org). Check that `/etc/pip.conf` lists it, and [create the file](https://piwheels.org/faq.html) if it doesn't:
+
+```ini
+[global]
+extra-index-url=https://www.piwheels.org/simple
+```
 
 ### 1. Create the account and its GitHub key
 
@@ -42,8 +54,10 @@ The first command asks you to confirm GitHub's host key. Compare it with [GitHub
 ```bash
 sudo -H -u cubiko git clone git@github.com:sergio-miranda-usa/cubiko-mcp.git /opt/cubiko/app
 sudo -H -u cubiko python3 -m venv /opt/cubiko/venv
-sudo -H -u cubiko /opt/cubiko/venv/bin/pip install /opt/cubiko/app
+sudo -H -u cubiko /opt/cubiko/venv/bin/pip install --only-binary cffi,cryptography,pydantic-core,rpds-py /opt/cubiko/app
 ```
+
+`--only-binary` makes the install stop with an error if a prebuilt package is missing, instead of compiling it for a long time on the Pi.
 
 ### 3. Configure it
 
@@ -111,7 +125,7 @@ Then ask Claude for the Cubiko's status.
 
 ```bash
 sudo -H -u cubiko git -C /opt/cubiko/app pull --ff-only
-sudo -H -u cubiko /opt/cubiko/venv/bin/pip install --upgrade /opt/cubiko/app
+sudo -H -u cubiko /opt/cubiko/venv/bin/pip install --upgrade --only-binary cffi,cryptography,pydantic-core,rpds-py /opt/cubiko/app
 sudo systemctl restart cubiko-mcp
 ```
 
