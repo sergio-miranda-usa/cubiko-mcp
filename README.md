@@ -4,7 +4,7 @@ An MCP server that lets Claude read and calibrate a Genmitsu Cubiko CNC router. 
 
 It cannot start the spindle, send free-form G-code or run jobs. Everything it can write to the machine is listed in `Query`, `COMMANDS` and `STOP_BYTES` in [`machine.py`](src/cubiko_mcp/machine.py).
 
-**Status:** reading works on a real Cubiko (firmware V44.20250807). Homing, movement, probing and setting changes have only been tested on a simulator so far.
+**Status:** reading, homing and the 5 mm movement test work on a real Cubiko (firmware V44.20250807). The caliper checks, probing, surface map and setting changes have only been tested on a simulator so far.
 
 ## Safety
 
