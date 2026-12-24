@@ -1,0 +1,21 @@
+[Unit]
+Description=Cubiko MCP server (read-only)
+After=network.target
+
+[Service]
+User=cubiko
+SupplementaryGroups=dialout
+EnvironmentFile=/etc/cubiko-mcp.env
+ExecStart=/opt/cubiko/venv/bin/cubiko-mcp serve
+Restart=on-failure
+RestartSec=5
+StateDirectory=cubiko
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
