@@ -4,7 +4,7 @@ An MCP server that lets Claude read and calibrate a Genmitsu Cubiko CNC router, 
 
 It never passes on G-code as it was written. A job is checked, turned into plain straight lines, and refused if it contains anything the server does not know. Everything it can write to the machine is listed in `Query`, `COMMANDS` and `STOP_BYTES` in [`machine.py`](src/cubiko_mcp/machine.py).
 
-**Status:** reading, homing and the 5 mm movement test work on a real Cubiko (firmware V44.20250807). The caliper checks, probing, surface map and steps per mm changes have only been tested on a simulator so far. **Jobs are new, and have only run on the simulator.** The spindle has never been started from this server on a real machine.
+**Status:** reading, homing and the 5 mm movement test work on a real Cubiko (firmware V44.20250807). The caliper checks, probing, surface map and steps per mm changes have only been tested on a simulator so far. **Jobs are new.** Two small ones have been cut on a real machine. The first came out about 2 mm deep instead of 0.3, although the controller reported the right height, and the cause was not proven. The second, after setting Z zero by touching the wood, came out shallow as planned.
 
 ## Safety
 
@@ -61,7 +61,7 @@ One file, one tool, up to 60 kB and 60 minutes. Accepted: G0 to G3, G4, G17, G20
 3. Fit the bit, clamp the material down, measure its thickness, and set the Z zero on it. Remove the probe clip if you used one. Home again.
 4. **Cut.** The server refuses it without an air run of the same file at the same X and Y zero. It also checks the depth against the thickness, the spindle speed, and the travel.
 
-Cut something shallow in scrap first, because the zero can be off by a few tenths of a millimetre.
+Cut something shallow in scrap first. The machine cannot tell that a bit slid in its collet, that Z slipped or that the wood lifted, so tighten the bit well, clamp the wood so that it cannot lift, and measure the gap from the bit to the wood before and after the cut.
 
 How it runs:
 
