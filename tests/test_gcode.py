@@ -103,9 +103,10 @@ def test_unsafe_cuts_are_noticed():
 JOB = read_program("G0 Z5\nM3 S5000\nG0 X10 Y10\nG1 Z-1 F2000\nG1 X20 F5000\nG0 Z5")
 
 
-def test_the_example_job_can_be_cut():
-    program = read_program((Path(__file__).parent.parent / "examples/first-cut.nc").read_text())
-    assert not program.not_for_cutting and program.extent()["Z"] == (-0.3, 5.0)
+@pytest.mark.parametrize(("name", "depth"), [("first-cut", 0.3), ("manger", 0.5), ("ornament", 0.5)])
+def test_the_example_jobs_can_be_cut(name, depth):
+    program = read_program((Path(__file__).parent.parent / f"examples/{name}.nc").read_text())
+    assert not program.not_for_cutting and program.extent()["Z"][0] == -depth
     assert place(program, {"X": 0.0, "Y": 0.0, "Z": -25.0}, START, ENVELOPE, air=False)
 
 

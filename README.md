@@ -6,6 +6,8 @@ It never passes on G-code as it was written. A job is checked, turned into plain
 
 **Status:** reading, homing and the 5 mm movement test work on a real Cubiko (firmware V44.20250807). The caliper checks, probing, surface map and steps per mm changes have only been tested on a simulator so far. **Jobs are new.** Two small ones have been cut on a real machine. The first came out about 2 mm deep instead of 0.3, although the controller reported the right height, and the cause was not proven. The second, after setting Z zero by touching the wood, came out shallow as planned.
 
+New here? The [setup guide](docs/setup-guide.md) goes from an empty Raspberry Pi to a first cut, step by step.
+
 ## Safety
 
 - **The physical emergency stop is the real stop.** Someone must be next to it for every movement. A stop sent through Claude travels over the network and can be late.
@@ -52,13 +54,15 @@ On the machine this was built with, the panel's **Prepare > Probe** ends in an a
 
 That probe also needs at least 15 mm of bit showing. It stores its result as a `G92` zero, which jobs here take into account. A restart or a stop during a job clears it.
 
+A later try ended in an alarm with soft limits off, and the cause is not known yet. For cutting, set the Z zero by touching the material instead.
+
 ## Jobs
 
-One file, one tool, up to 60 kB and 60 minutes. Accepted: G0 to G3, G4, G17, G20, G21, G54, G90, G91, G94, F, S, M3, M5, M30. Z0 is the top of the material. [`examples/first-cut.nc`](examples/first-cut.nc) is a good first one.
+One file, one tool, up to 60 kB and 60 minutes. Accepted: G0 to G3, G4, G17, G20, G21, G54, G90, G91, G94, F, S, M3, M5, M30. Z0 is the top of the material. There are [examples](examples/README.md) to start with.
 
 1. Home the machine and do the movement test. The job goes where the machine's X and Y work zero is, which is the front left corner of travel unless you set another.
 2. **Air run.** Take the bit out. The spindle stays off, and the job is played just below the top of the machine at travel speed. Watch that it stays over your material and clear of the clamps.
-3. Fit the bit, clamp the material down, measure its thickness, and set the Z zero on it. Remove the probe clip if you used one. Home again.
+3. Fit the bit, clamp the material down, measure its thickness, and set the Z zero on it, for example by [touching it from the panel](docs/setup-guide.md#3-set-the-height-by-touching-the-wood). Remove the probe clip if you used one. Home again.
 4. **Cut.** The server refuses it without an air run of the same file at the same X and Y zero. It also checks the depth against the thickness, the spindle speed, and the travel.
 
 Cut something shallow in scrap first. The machine cannot tell that a bit slid in its collet, that Z slipped or that the wood lifted, so tighten the bit well, clamp the wood so that it cannot lift, and measure the gap from the bit to the wood before and after the cut.
