@@ -73,10 +73,19 @@ def test_rejected_command_is_named_and_others_still_work(machine, simulator):
     assert "< error:2" in machine.transcript
 
 
-def test_leftover_bytes_only_cost_one_retry(machine, simulator):
-    simulator.leftover = b"$junk"
+def test_leftover_bytes_only_spoil_a_throwaway_command(machine, simulator):
+    simulator.leftover = b"X"
+    result = machine.test_link(rounds=6)
+    assert result["passed"] and "rejected $G" in result["first_command_after_connecting"]
     assert machine.firmware()["info"]
-    assert list(machine.transcript).count("> $I") == 3  # rejected, answered, confirmed
+    assert list(machine.transcript).count("> $I") == 4  # two in the test, then answered and confirmed
+
+
+def test_a_later_rejection_fails_the_connection_test(machine, simulator):
+    assert "first_command_after_connecting" not in machine.test_link(rounds=3)
+    simulator.rejected = {"$G"}
+    result = machine.test_link(rounds=3)
+    assert not result["passed"] and result["faults"][0].startswith("Round 1: The machine rejected $G")
 
 
 def test_check_prints_everything_it_could_read(simulator, monkeypatch, capsys):

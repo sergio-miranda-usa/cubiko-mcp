@@ -103,6 +103,8 @@ class Machine:
         self._last_alarm: dict[str, Any] | None = None
         self._banner: str | None = None
         self._reset_on_connect = False
+        self._line_clear = False
+        self._first_rejection: str | None = None
         self._last_message: dict[str, str] | None = None
         self._session = _Session()
         self._latest: dict[str, Any] | None = None
@@ -158,6 +160,8 @@ class Machine:
             self._session.link_tested = False
             expected: dict[Query, list[str]] = {}
             faults = []
+            if self._status()["state"] == "Idle":
+                self._clear_line()
             for number in range(rounds):
                 query = (Query.MODES, Query.OFFSETS, Query.FIRMWARE)[number % 3]
                 try:
@@ -165,14 +169,18 @@ class Machine:
                         raise MachineError("The machine must stay idle during this test.")
                     answer = self._ask(query)
                 except CommandRejected as error:
-                    faults.append(str(error))
+                    faults.append(f"Round {number + 1}: {error}")
                     continue
                 usual = expected.setdefault(query, answer)
                 if answer != usual:
                     sent = query.value.decode().strip()
                     faults.append(f"{sent} gave a different answer in round {number + 1}: {answer} instead of {usual}")
             self._session.link_tested = not faults
-            return {"passed": not faults, "queries": rounds * 2, "faults": faults[:10], "fault_count": len(faults)}
+            result = {"passed": not faults, "queries": rounds * 2, "faults": faults[:10], "fault_count": len(faults)}
+            if self._first_rejection:
+                # Not a fault of this test, but worth telling apart from noise.
+                result["first_command_after_connecting"] = self._first_rejection
+            return result
 
         return self._locked(test)
 
@@ -531,6 +539,8 @@ class Machine:
         port.open()
         self._port = port
         self._banner = None
+        self._line_clear = False
+        self._first_rejection = None
 
     def _drain(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
@@ -617,16 +627,30 @@ class Machine:
             "released, and CUBIKO_DEVICE and CUBIKO_BAUD are right."
         )
 
+    def _clear_line(self) -> None:
+        """Use up any bytes that were on the line before we connected. Only while idle or in alarm.
+
+        They would sit in front of the first command and spoil it. `$G` behind them can't do anything.
+        """
+        if self._line_clear:
+            return
+        try:
+            self._ask(Query.MODES)
+        except CommandRejected as error:
+            self._first_rejection = str(error)
+            log.warning("The first command after connecting was rejected: %s", error)
+        self._line_clear = True
+
     def _idle_query(self, query: Query) -> list[str]:
         # GRBL only reports these while idle or in alarm, and a running job should not be interrupted.
         state = self._status()["state"]
         if state not in ("Idle", "Alarm"):
             raise MachineError(f"The machine is in state {state}. Try again when it is idle.")
+        self._clear_line()
         try:
             answer = self._ask(query)
         except CommandRejected:
-            # Bytes left on the line from before we connected would spoil the first command.
-            # The error clears them, so the same query again shows whether it is really refused.
+            # The same query again shows whether it is really refused.
             log.info("%s was rejected, asking once more", query.name)
             answer = self._ask(query)
         # GRBL has no checksums, so an answer only counts when it comes back the same twice.
