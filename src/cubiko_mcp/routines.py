@@ -1,4 +1,4 @@
-"""The calibration routines.
+"""Plans, the calibration routines, and the runner for both routines and jobs.
 
 A routine is built as a `Plan`: a fixed list of steps that is shown to the user
 and then run exactly as shown. Building a plan never moves the machine. `Runner`
@@ -6,6 +6,7 @@ runs a plan the user has approved, and pauses where the user has to take a readi
 """
 
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -15,7 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from .limits import SAFE_Z, XY_FEED, Z_FEED, Envelope, LimitError
-from .machine import Machine, MachineError
+from .machine import Machine, MachineError, Stopped
+
+log = logging.getLogger(__name__)
 
 FIRST_TOUCH_FEED = 50
 SLOW_TOUCH_FEED = 20
@@ -28,7 +31,7 @@ MAX_SECONDS = 240  # some clients give up on a tool call that is silent for five
 PLAN_LIFETIME = 30 * 60
 CALIPER_ERROR = 0.05
 LARGEST_CORRECTION = 0.02
-MOVING = ("home", "test", "move", "distance", "backlash", "probe", "map")
+MOVING = ("home", "test", "move", "distance", "backlash", "probe", "map", "job")
 STEPS_SETTING = {"X": "$100", "Y": "$101", "Z": "$102"}
 
 
@@ -124,7 +127,8 @@ class Plan:
         if self.start is not None:
             notes.append(f"The machine is at {_place(self.start)}. Z0 is the top and negative Z is lower.")
         if self.seconds:
-            notes.append(f"About {max(1, round(self.seconds / 5) * 5)} seconds of movement. The spindle stays off.")
+            spindle = "" if self.kind == "job" and not self.details["air"] else " The spindle stays off."
+            notes.append(f"About {max(1, round(self.seconds / 5) * 5)} seconds of movement.{spindle}")
         return {
             "title": self.title,
             "steps": [f"{number}. {step}" for number, step in enumerate(self.steps, 1)],
@@ -193,10 +197,15 @@ class Planner:
         self._machine = machine
         self._runner = runner
 
-    def _path(self, *, tested: bool = True) -> _Path:
+    def ready_position(self) -> dict[str, float]:
+        """Where the machine is, if it is homed and has passed its first small moves."""
         start = self._machine.position()
-        if tested and not self._machine.motion_tested:
+        if not self._machine.motion_tested:
             raise MachineError("Run test_movement first. It proves each axis with one small move.")
+        return start
+
+    def _path(self, *, tested: bool = True) -> _Path:
+        start = self.ready_position() if tested else self._machine.position()
         return _Path(start, self._machine.envelope)
 
     def approval_test(self) -> Plan:
@@ -340,13 +349,14 @@ class Planner:
     def soft_limits(self, enabled: bool) -> Plan:
         if enabled:
             self._machine.position()  # must be homed
-        return self._change("$20", "1" if enabled else "0", "soft limits")
+        note = "With soft limits on, the panel's own Probe ends in an alarm on this machine." if enabled else ""
+        return self._change("$20", "1" if enabled else "0", "soft limits", note=note)
 
     def undo(self) -> Plan:
         change = self._runner.last_change()
         return self._change(change["setting"], change["old"], change["meaning"], undo=True)
 
-    def _change(self, setting: str, new: str, meaning: str, undo: bool = False) -> Plan:
+    def _change(self, setting: str, new: str, meaning: str, undo: bool = False, note: str = "") -> Plan:
         old = self._setting(setting)
         if float(old) == float(new):
             raise MachineError(f"{setting} is already {old}.")
@@ -354,7 +364,7 @@ class Planner:
             "undo" if undo else "setting",
             "Undo the last setting change" if undo else "Change a setting",
             (ChangeSetting(setting, old, new, meaning),),
-            ("Nothing moves. All settings are backed up first.",),
+            ("Nothing moves. All settings are backed up first.", *([note] if note else [])),
         )
 
     def _setting(self, name: str) -> str:
@@ -380,6 +390,8 @@ class Runner:
         self.approval_tested = False
         self.surface: float | None = None  # machine Z of the stock, from the last probe
         self.distance_results: dict[str, dict[str, Any]] = {}
+        self.air_runs: set[str] = set()  # jobs that finished an air run
+        self.job: dict[str, Any] | None = None  # the last job that was started
 
     def propose(self, plan: Plan) -> dict[str, Any]:
         """Remember a plan, so that this plan and no other can be approved next."""
@@ -390,6 +402,8 @@ class Runner:
         """Run the proposed plan, if it is word for word what the user was shown and approved."""
 
         def begin() -> dict[str, Any]:
+            if self.job and self.job["state"] == "running":
+                raise MachineError("A job is running. Wait until it ends, or stop it.")
             plan = self._proposed
             if plan is None:
                 raise MachineError("There is no plan to run. Make one first. A plan can be run only once.")
@@ -442,9 +456,47 @@ class Runner:
         if plan.start is not None and self._machine.position() != plan.start:
             raise MachineError("The machine is no longer where it was when this was planned. Make a new plan.")
         if plan.kind in MOVING:
-            self._machine.check_link()
+            if plan.kind == "job" and not plan.details["air"]:
+                self._machine.check_link(300)  # a full test before the spindle starts
+            else:
+                self._machine.check_link()
+        if plan.kind == "job":
+            return self._start_job(plan)
         self._plan, self._next, self._readings = plan, 0, []
         return self._continue()
+
+    def _start_job(self, plan: Plan) -> dict[str, Any]:
+        """Start a job in the background, because it can take longer than a tool call may."""
+        if self._machine.work_zero() != plan.details["zero"]:
+            raise MachineError("The work zero has changed since this was planned. Make a new plan.")
+        for step in plan.steps[:-1]:
+            self._do(step, plan)
+        lines = plan.steps[-1].lines  # type: ignore[union-attr]
+        job: dict[str, Any] = {
+            "title": plan.title, "state": "running", "done": 0, "total": len(lines),
+            "seconds": plan.seconds, "started_at": time.monotonic(),
+        }  # fmt: skip
+        self.job = job
+
+        def work() -> None:
+            try:
+                self._machine.run_job(lines, lambda done: job.update(done=done))
+                if plan.details["air"]:
+                    self.air_runs.add(plan.details["key"])
+                job["state"] = "finished"
+            except Stopped as error:
+                job.update(state="stopped", error=f"{error} Home the machine before moving it again.")
+            except Exception as error:
+                log.exception("The job failed")
+                job.update(state="failed", error=str(error))
+            finally:
+                job["ended_at"] = time.monotonic()
+
+        threading.Thread(target=work, daemon=True, name="job").start()
+        return {
+            "started": plan.title,
+            "note": "It is running now. Follow it with get_job_progress. To stop it, call stop.",
+        }
 
     def _continue(self) -> dict[str, Any]:
         try:

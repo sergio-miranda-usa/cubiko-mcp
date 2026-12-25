@@ -1,10 +1,10 @@
 # cubiko-mcp
 
-An MCP server that lets Claude read and calibrate a Genmitsu Cubiko CNC router. It is made to run on a Raspberry Pi connected to the Cubiko by USB.
+An MCP server that lets Claude read and calibrate a Genmitsu Cubiko CNC router, and run small G-code jobs on it. It is made to run on a Raspberry Pi connected to the Cubiko by USB.
 
-It cannot start the spindle, send free-form G-code or run jobs. Everything it can write to the machine is listed in `Query`, `COMMANDS` and `STOP_BYTES` in [`machine.py`](src/cubiko_mcp/machine.py).
+It never passes on G-code as it was written. A job is checked, turned into plain straight lines, and refused if it contains anything the server does not know. Everything it can write to the machine is listed in `Query`, `COMMANDS` and `STOP_BYTES` in [`machine.py`](src/cubiko_mcp/machine.py).
 
-**Status:** reading, homing and the 5 mm movement test work on a real Cubiko (firmware V44.20250807). The caliper checks, probing, surface map and setting changes have only been tested on a simulator so far.
+**Status:** reading, homing and the 5 mm movement test work on a real Cubiko (firmware V44.20250807). The caliper checks, probing, surface map and steps per mm changes have only been tested on a simulator so far. **Jobs are new, and have only run on the simulator.** The spindle has never been started from this server on a real machine.
 
 ## Safety
 
@@ -29,9 +29,12 @@ The approval prompt is Claude Code's own, which it shows on every call, in every
 | `plan_...` | Works out a routine and shows its steps. Moves nothing |
 | `run_plan` | Runs the last plan. **Asks you first** |
 | `enter_reading` | Takes your caliper reading and makes the next move. **Asks you first** |
+| `save_job`, `list_jobs`, `check_job` | Save a G-code job on the Pi, list them, or read one's size, depth and speeds |
+| `plan_air_run`, `plan_cut` | Work out a rehearsal or a real cut of a saved job. Move nothing |
+| `get_job_progress` | Shows how far a job is, or why it ended |
 | `stop` | Stops the machine |
 
-The routines are homing, a 5 mm movement test, moving over a point, distance and backlash checks, Z probe, surface map, steps per mm correction, soft limits, and undoing a setting change.
+The calibration routines are homing, a 5 mm movement test, moving over a point, distance and backlash checks, Z probe, surface map, steps per mm correction, soft limits, and undoing a setting change.
 
 ## First calibration session
 
@@ -42,6 +45,30 @@ Check that the power adapter is plugged in, the power switch is on and the emerg
 3. Home the machine.
 4. Run the movement test, and watch that each axis moves about 5 mm the right way.
 5. Check the distance of X, Y and Z with a caliper.
+
+## Soft limits and the panel's own Probe
+
+On the machine this was built with, the panel's **Prepare > Probe** ends in an alarm while soft limits (`$20`) are on, and works with them off. The likely reason is that its second dip aims past the end of travel. If you use that probe, leave soft limits off. The controller then no longer refuses moves past its travel, so the server checks every move and job itself, but the app and panel may not.
+
+That probe also needs at least 15 mm of bit showing. It stores its result as a `G92` zero, which jobs here take into account. A restart or a stop during a job clears it.
+
+## Jobs
+
+One file, one tool, up to 60 kB and 60 minutes. Accepted: G0 to G3, G4, G17, G20, G21, G54, G90, G91, G94, F, S, M3, M5, M30. Z0 is the top of the material. [`examples/first-cut.nc`](examples/first-cut.nc) is a good first one.
+
+1. Home the machine and do the movement test. The job goes where the machine's X and Y work zero is, which is the front left corner of travel unless you set another.
+2. **Air run.** Take the bit out. The spindle stays off, and the job is played just below the top of the machine at travel speed. Watch that it stays over your material and clear of the clamps.
+3. Fit the bit, clamp the material down, measure its thickness, and set the Z zero on it. Remove the probe clip if you used one. Home again.
+4. **Cut.** The server refuses it without an air run of the same file at the same X and Y zero. It also checks the depth against the thickness, the spindle speed, and the travel.
+
+Cut something shallow in scrap first, because the zero can be off by a few tenths of a millimetre.
+
+How it runs:
+
+- Travel is at most 1000 mm/min, and 300 for Z. Before cutting, the full USB test has to pass, and the spindle has to report its speed.
+- Every line names a complete position, so a line that was garbled can be sent again safely. If the machine leaves the path by more than 0.1 mm, goes too fast, changes its spindle speed or stops reporting, it is stopped. At 1000 mm/min it can still travel a few millimetres before that takes effect.
+- **A job goes on if the chat, the Mac or the tunnel disconnects.** If the Pi itself loses power or the USB cable comes out, the Cubiko finishes the few lines it has and may be left standing still **with the spindle on**. Use the emergency stop.
+- After a stop, set the Z zero again and home before the next job.
 
 ## Install on the Pi
 

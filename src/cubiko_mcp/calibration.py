@@ -1,4 +1,4 @@
-"""The MCP tools for calibration.
+"""The MCP tools for calibration and jobs.
 
 The `plan_` tools work out what a routine would do and move nothing. `run_plan` and
 `enter_reading` are the only tools that move the machine or change a setting. They
@@ -22,6 +22,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
+from . import jobs
 from .machine import Machine, MachineError
 from .routines import Plan, Planner, Runner
 
@@ -52,7 +53,14 @@ def check_client(name: str, version: str) -> None:
         )
 
 
-def add_calibration_tools(mcp: MCPServer, machine: Machine, planner: Planner, runner: Runner) -> None:
+SAVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+
+
+def add_acting_tools(
+    mcp: MCPServer, machine: Machine, planner: Planner, runner: Runner, store: jobs.JobStore
+) -> None:
+    job_planner = jobs.JobPlanner(machine, planner, runner, store)
+
     def propose(make: Callable[[], Plan]) -> dict[str, Any]:
         return read(lambda: runner.propose(make()))
 
@@ -100,8 +108,8 @@ def add_calibration_tools(mcp: MCPServer, machine: Machine, planner: Planner, ru
 
     @mcp.tool(annotations=CHECK)
     def check_probe_clip() -> dict[str, Any]:
-        """Watch the probe input for up to 45 seconds. Before calling, ask the user to touch the clip to the tool
-        and then take it off again. Needed within 10 minutes before planning a probe. Moves nothing."""
+        """Watch the probe input for up to 45 seconds. Before calling, ask the user to touch the clip to the metal
+        being probed (such as the copper board) while the cable's other end is attached, and then take it off again. Needed within 10 minutes before planning a probe. Moves nothing."""
         return read(lambda: machine.watch_probe(45))
 
     @mcp.tool(annotations=CHECK)
@@ -180,8 +188,46 @@ def add_calibration_tools(mcp: MCPServer, machine: Machine, planner: Planner, ru
     @mcp.tool(annotations=CHECK)
     def plan_soft_limits(enabled: bool) -> dict[str, Any]:
         """Plan turning the controller's own travel limits ($20) on or off. They are only right while the machine is
-        homed, so tell the user to home before every job once they are on."""
+        homed, so the user must home before every job once they are on. On this machine the panel's own Probe ends in
+        an alarm while they are on, so leave them off if the user probes from the panel."""
         return propose(lambda: planner.soft_limits(enabled))
+
+    # Jobs
+
+    @mcp.tool(annotations=SAVE)
+    def save_job(name: str, gcode: str) -> dict[str, Any]:
+        """Check a G-code job and save it on the Pi, such as square.nc. Up to 60 kB. Moves nothing. Accepted: G0 to G3,
+        G4, G17, G20, G21, G54, G90, G91, G94, F, S, M3, M5, M30, one tool. Z0 is the top of the stock and cuts are
+        negative. Start with a safe height such as G0 Z5, start the spindle before cutting, and lift at the end.
+        For a first cut, write a small shallow engraving. Show the user what the job does."""
+        return read(lambda: store.save(name, gcode))
+
+    @mcp.tool(annotations=CHECK)
+    def list_jobs() -> dict[str, Any]:
+        """List the jobs saved on the Pi."""
+        return {"jobs": store.names()}
+
+    @mcp.tool(annotations=CHECK)
+    def check_job(name: str) -> dict[str, Any]:
+        """Read a saved job and report its size, depth, feeds and spindle speed. Does not contact the machine."""
+        return read(lambda: jobs.describe(store.load(name)[1]))
+
+    @mcp.tool(annotations=CHECK)
+    def plan_air_run(name: str) -> dict[str, Any]:
+        """Plan a rehearsal of a job with the spindle off and no bit, lifted to just below the top of the machine.
+        Needed before the job can be cut. The Z zero does not matter for it. The job goes where the X and Y work zero is."""
+        return propose(lambda: job_planner.air_run(name))
+
+    @mcp.tool(annotations=CHECK)
+    def plan_cut(name: str, stock_thickness_mm: Annotated[float, Field(gt=0, le=35)]) -> dict[str, Any]:
+        """Plan cutting a job for real, with the spindle on. Ask the user for the measured thickness of the material, and
+        whether Z was zeroed with this bit on this material. Never guess either. Needs an air run first."""
+        return propose(lambda: job_planner.cut(name, stock_thickness_mm))
+
+    @mcp.tool(annotations=CHECK)
+    def get_job_progress() -> dict[str, Any]:
+        """See how far the last started job is, and why it ended. A paused machine shows state Hold in get_status."""
+        return jobs.progress(runner.job)
 
     @mcp.tool(annotations=CHECK)
     def plan_undo_setting() -> dict[str, Any]:

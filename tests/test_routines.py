@@ -5,30 +5,8 @@ import pytest
 
 from cubiko_mcp.limits import LimitError, envelope_from_settings
 from cubiko_mcp.machine import COMMANDS, MachineError, Stopped
-from cubiko_mcp.routines import PLAN_LIFETIME, Planner, Read, Runner, distance_result
+from cubiko_mcp.routines import PLAN_LIFETIME, Read, distance_result
 from cubiko_mcp.simulator import SETTINGS
-
-
-@pytest.fixture
-def runner(machine, tmp_path):
-    runner = Runner(machine, tmp_path, lambda: {"file": "backup"})
-    runner.approval_tested = True
-    return runner
-
-
-@pytest.fixture
-def planner(machine, runner):
-    return Planner(machine, runner)
-
-
-@pytest.fixture
-def homed(machine, simulator, planner, runner):
-    """A machine that has been homed and has passed its first small moves."""
-    machine.test_link(rounds=6)
-    start(runner, planner.home())
-    start(runner, planner.test_movement())
-    simulator.commands.clear()
-    return planner
 
 
 def start(runner, plan):
@@ -192,7 +170,7 @@ def test_a_plan_for_another_position_is_refused(homed, runner, simulator):
     assert not moves(simulator)
 
 
-@pytest.mark.parametrize("line", ["M3S1000", "$J=G91X1F100", "G0X10", "$J=G90G21G53X1.000F3000", "$X", "$100=1", "$21=0"])
+@pytest.mark.parametrize("line", ["M3S0", "M3", "M4S100", "$J=G91X1F100", "G0X10", "G1X5F100", "G90G21G94G53G1X5.000Y5.000Z5.000F100", "$J=G90G21G53X1.000F3000", "$X", "$100=1", "$21=0"])
 def test_no_other_line_can_be_sent(machine, simulator, line):
     machine.status()
     for kind in COMMANDS:

@@ -2,9 +2,10 @@
 
 `Query` lists the read-only requests. `COMMANDS` lists the shape of every other
 line this server can send, and `STOP_BYTES` the bytes that stop the machine.
-Nothing else can be written to the port. There is no spindle command and no way
-to send free-form G-code. Motion also has to pass `_ready`, which refuses to
-move a machine that was not homed in this session or has moved since.
+Nothing else can be written to the port. The "cut", "spindle" and "dwell" lines
+are only sent as part of a job that `gcode.place` has built. Motion also has to
+pass `_ready`, which refuses to move a machine that was not homed in this session
+or has moved since.
 """
 
 import logging
@@ -21,6 +22,7 @@ import serial
 
 from . import grbl
 from .config import MachineConfig
+from .gcode import Line, PathFollower
 from .limits import XY_FEED, Z_FEED, Envelope, LimitError, envelope_from_settings
 
 log = logging.getLogger(__name__)
@@ -30,6 +32,8 @@ CORRIDOR_MARGIN = 0.5
 QUICK_LINK_ROUNDS = 60
 HOMING_IDLE_LIMIT = 30 * 60
 PROBE_CHECK_LIMIT = 10 * 60
+MAX_SENDS = 3  # of one job line, when its answer is garbled or missing
+STUCK_LIMIT = 15.0
 
 
 class Query(Enum):
@@ -47,6 +51,9 @@ COMMANDS = {
     "absolute": re.compile(r"G80G90"),
     "zero": re.compile(r"G10L2P1Z-?\d{1,2}\.\d{3}"),
     "setting": re.compile(r"\$(20=[01]|10[012]=\d{3,4}\.\d{3})"),
+    "cut": re.compile(r"G90G21G94G53G1X\d{1,3}\.\d{3}Y\d{1,3}\.\d{3}Z(0\.000|-\d{1,2}\.\d{3})F\d{1,4}"),
+    "spindle": re.compile(r"M3S[1-9]\d{0,4}|M5"),
+    "dwell": re.compile(r"G4P\d{1,2}\.\d{3}"),
 }
 JOG_CANCEL = b"\x85"
 RESET = b"\x18"
@@ -103,6 +110,8 @@ class Machine:
         self.transcript: deque[str] = deque(maxlen=500)
 
     def close(self) -> None:
+        if self._phase is not None:
+            self.stop()  # Never leave a job running with nothing watching it.
         with self._lock:
             self._drop()
 
@@ -167,9 +176,9 @@ class Machine:
 
         return self._locked(test)
 
-    def check_link(self) -> None:
+    def check_link(self, rounds: int = QUICK_LINK_ROUNDS) -> None:
         """A quick connection test, run before each approved routine that moves the machine."""
-        result = self.test_link(QUICK_LINK_ROUNDS)
+        result = self.test_link(rounds)
         if not result["passed"]:
             raise MachineError(
                 f"The USB connection garbled a reply, so nothing was moved: {result['faults'][0]}. Check the USB cable "
@@ -315,6 +324,64 @@ class Machine:
 
         return self._locked(run)
 
+    def work_zero(self) -> dict[str, float]:
+        """Where job zero is in machine coordinates. Includes G92, which the panel's own probe uses."""
+
+        def read() -> dict[str, float]:
+            offsets = grbl.parse_bracketed(self._idle_query(Query.OFFSETS))
+            modes = grbl.parse_bracketed(self._idle_query(Query.MODES)).get("GC", "").split()
+            if "G54" not in modes:
+                raise MachineError("Another work zero than G54 is active. Choose G54, or restart the Cubiko.")
+            zero = dict.fromkeys("XYZ", 0.0)
+            for name in ("G54", "G92"):
+                for axis, value in zip("XYZ", offsets[name].split(","), strict=False):
+                    zero[axis] += float(value)
+            zero["Z"] += float(offsets["TLO"])
+            # The controller also reports the sum now and then. Both must agree.
+            for _ in range(60):
+                reported = self._status().get("work_offset")
+                if reported:
+                    break
+            else:
+                raise MachineError("The machine did not report its work zero.")
+            if any(abs(reported[axis] - zero[axis]) > 0.002 for axis in "XYZ"):
+                raise MachineError(f"The machine's work zero is unclear: {zero} or {reported}. Try again.")
+            return {axis: round(value, 3) for axis, value in zero.items()}
+
+        return self._locked(read)
+
+    def run_job(self, lines: tuple[Line, ...], progress: Callable[[int], None]) -> dict[str, float]:
+        """Send a job one line at a time and watch it to the end. `progress` gets the number of lines accepted."""
+
+        def run() -> dict[str, float]:
+            start = self._ready()
+            goal = start
+            for line in lines:
+                if line.target:
+                    goal = line.target
+                    try:
+                        self.envelope.check(goal)
+                    except LimitError as error:
+                        raise MachineError(str(error)) from error
+            try:
+                try:
+                    self._stream(lines, start, progress)
+                except (serial.SerialException, OSError):
+                    raise
+                except Exception:
+                    if not self._halted:
+                        self._halt("job")
+                    raise
+            except (serial.SerialException, OSError):
+                # Also when the connection breaks while stopping.
+                self._stop_after_losing_the_port()
+                raise
+            finally:
+                self._phase = None
+            return self._arrived(goal)
+
+        return self._locked(run)
+
     def probe_down(self, depth: float, feed: int) -> float:
         """Move Z down until the clip touches. Returns the machine Z of the contact."""
 
@@ -446,6 +513,13 @@ class Machine:
     def _connect(self) -> None:
         if self._port is not None:
             return
+        self._open()
+        # Some controllers restart when USB serial opens. Wait for a banner before asking anything.
+        self._drain(self._settle)
+        self._reset_on_connect = self._banner is not None
+        log.info("Connected to %s (controller reset: %s)", self._config.device, self._reset_on_connect)
+
+    def _open(self) -> None:
         port = serial.serial_for_url(
             self._config.device, baudrate=self._config.baud, timeout=0.02, write_timeout=2.0, do_not_open=True
         )
@@ -457,10 +531,6 @@ class Machine:
         port.open()
         self._port = port
         self._banner = None
-        # Some controllers restart when USB serial opens. Wait for a banner before asking anything.
-        self._drain(self._settle)
-        self._reset_on_connect = self._banner is not None
-        log.info("Connected to %s (controller reset: %s)", self._config.device, self._reset_on_connect)
 
     def _drain(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
@@ -621,7 +691,7 @@ class Machine:
             self._session.envelope = None
             raise MachineError("The machine moved, restarted or sat unused since the last step. Home it again.")
         if report.get("spindle_speed") or "S" in report.get("accessories_on", ""):
-            raise MachineError("The spindle is on. Turn it off before calibrating.")
+            raise MachineError("The spindle is on. Turn it off first.")
         self._session.seen_at = time.monotonic()
         return position
 
@@ -743,6 +813,117 @@ class Machine:
             if idle_reports == 2:
                 return replies
 
+    def _stream(self, lines: tuple[Line, ...], start: dict[str, float], progress: Callable[[int], None]) -> None:
+        """Send lines one by one, each after the last was accepted, while following the reported position.
+
+        A line whose answer is garbled, missing or an error is sent again. That is safe: the machine does not
+        act on a line it rejects, and a line that it did accept leads to where it already is.
+        """
+        follower = PathFollower(start)
+        sent, sends, waiting = 0, 0, False
+        sent_at = heard = moved = time.monotonic()
+        next_poll = 0.0
+        rpm = 0  # what the spindle should do, or -1 while that is changing
+        proven = True  # whether the spindle was seen at its speed since it was started
+        idle_reports = suspicions = 0
+        last_position: dict[str, float] | None = None
+        poll = self._poll / 2
+        while True:
+            now = time.monotonic()
+            if self._stop.is_set():
+                self._halt("job")
+                raise Stopped("Stopped on request.")
+            if now - heard > max(1.5, self._poll * 10):
+                raise MachineError("The machine stopped reporting its position, so the job was stopped.")
+            if not waiting and sent < len(lines) and (proven or lines[sent].kind != "cut"):
+                line = lines[sent]
+                if sends == MAX_SENDS:
+                    raise MachineError(f"The machine did not accept {line.text} (line {line.source}), so the job was stopped.")
+                if line.kind == "cut" and sends == 0:
+                    follower.add(line)
+                if line.kind == "spindle":
+                    rpm = -1
+                self._send_command(line.kind, line.text)
+                sends, waiting, sent_at, idle_reports = sends + 1, True, now, 0
+            if now >= next_poll:
+                self._send(Query.STATUS)
+                next_poll = now + poll
+            reply = self._read_line(now + poll / 2)
+            if not reply or self._stop.is_set():
+                continue
+            if reply.startswith("Grbl "):
+                raise MachineError("The controller restarted during the job. Home the machine again.")
+            code = grbl.parse_code(reply)
+            if code and (code[0] == "alarm" or code[1] == 9):
+                raise MachineError(f"The machine raised {code[0]} {code[1]}: {code[2]}")
+            if reply == "ok":
+                if waiting:
+                    waiting, sends = False, 0
+                    if lines[sent].kind == "spindle":
+                        rpm = lines[sent].rpm
+                        proven = rpm == 0
+                    sent += 1
+                    progress(sent)
+                continue
+            report = self._note_status(reply)
+            if report is None:
+                if waiting and not any(mark in reply for mark in "<>|["):
+                    log.warning("Answer to %s was %r, sending it again", lines[sent].text, reply)
+                    waiting = False
+                continue
+            position = report.get("machine_position")
+            if not position or not {"X", "Y", "Z"} <= position.keys():
+                continue  # Garbled. If this goes on, the silence limit above stops the job.
+            heard = time.monotonic()
+            state = report["state"]
+            paused = state in ("Hold", "Door")
+            position = {axis: position[axis] for axis in "XYZ"}
+            problem = follower.problem(position, report.get("feed_rate") or 0.0)
+            if state not in ("Idle", "Run", "Hold", "Door"):
+                problem = f"The machine went into state {state}"
+            speed = report.get("spindle_speed", 0.0 if not proven else rpm)
+            settling = waiting and lines[sent].kind == "dwell"  # it may take a moment to reach its speed
+            if not problem and rpm >= 0 and not (paused or settling) and abs((speed or 0.0) - rpm) > rpm * 0.1:
+                problem = f"The spindle reports {speed:g} rpm instead of {rpm}"
+            if problem:
+                # One garbled report must not end a good job, so ask again at once and believe the second.
+                suspicions += 1
+                if suspicions == 2:
+                    raise MachineError(f"{problem}, so the job was stopped. Home the machine again.")
+                next_poll = 0.0
+                continue
+            suspicions = 0
+            proven = proven or (rpm > 0 and not (paused or settling))
+            if position != last_position or paused:
+                moved, last_position = heard, position
+            elif heard - moved > STUCK_LIMIT:
+                raise MachineError("The machine stopped moving during the job, so the job was stopped.")
+            idle_reports = idle_reports + 1 if state == "Idle" else 0
+            if idle_reports < 3:
+                continue
+            if waiting:
+                # Idle with no answer means that the line or its answer was lost.
+                patience = {"cut": 0.5, "spindle": 5.0, "dwell": lines[sent].seconds + 2.0}[lines[sent].kind]
+                if heard - sent_at > patience:
+                    log.warning("No answer to %s, sending it again", lines[sent].text)
+                    waiting = False
+            elif sent == len(lines):
+                return
+
+    def _stop_after_losing_the_port(self) -> None:
+        """The controller finishes the lines it has and leaves the spindle on, so try hard to reach it again."""
+        self._drop()
+        for _ in range(10):
+            try:
+                self._open()
+                self._write_stop(RESET)
+                log.warning("Reached the machine again and sent a stop")
+                return
+            except (serial.SerialException, OSError):
+                self._drop()
+                time.sleep(self._timeout / 3)
+        log.error("Could not send a stop after losing the connection")
+
     def _problem(
         self,
         report: dict[str, Any],
@@ -777,6 +958,21 @@ class Machine:
                     self._drain(self._poll * 2)
                     self._remember(self._xyz(self._status()))
                     return
-        self._write_stop(RESET)
         self._session.envelope = None
-        self._drain(1.0)
+        for _ in range(3):
+            self._write_stop(RESET)
+            self._drain(1.0)
+            if self._has_stopped():
+                return
+            log.warning("No sign that the machine has stopped, sending the stop again")
+
+    def _has_stopped(self) -> bool:
+        """Ask once or twice, without giving up the connection as `_status` does."""
+        for _ in range(2):
+            self._send(Query.STATUS)
+            deadline = time.monotonic() + 0.3
+            while (reply := self._read_line(deadline)) is not None:
+                report = self._note_status(reply)
+                if report:
+                    return report["state"] in ("Idle", "Alarm") and not report.get("spindle_speed")
+        return False

@@ -1,8 +1,8 @@
 """A pretend Cubiko on a local TCP port, for trying the server without a machine.
 
 It follows GRBL 1.1 and copies the settings and build options read from a real
-Cubiko (firmware V44.20250807). It homes, jogs and probes, in fast time, and tests
-can make it misbehave. It can't show how the real machine's mechanics behave.
+Cubiko (firmware V44.20250807). It homes, jogs, probes and runs jobs, in fast time,
+and tests can make it misbehave. It can't show how the real machine's mechanics behave.
 """
 
 import re
@@ -24,6 +24,8 @@ SETTINGS = {
     "130": "152.000", "131": "113.000", "132": "39.000", "133": "9999.000",
 }  # fmt: skip
 AXES = "XYZ"
+PLANNER_BLOCKS = 35
+JOB_LINE = re.compile(r"(?:[GXYZF]-?\d+(?:\.\d+)?)+")
 
 
 class Simulator(socketserver.ThreadingTCPServer):
@@ -37,6 +39,9 @@ class Simulator(socketserver.ThreadingTCPServer):
         self.state = "Idle"
         self.position = {"X": 0.0, "Y": 0.0, "Z": 0.0}
         self.work_z = 0.0
+        self.panel_zero = {"X": 0.0, "Y": 0.0, "Z": 0.0}  # G92
+        self.path: list[tuple[float, float, float]] = []  # where a job really went
+        self.paused = False
         self.relative = False
         self.probe_result = "0.000,0.000,0.000,0.000:0"
         self.surface: float | None = -20.0  # machine Z where the tool touches metal
@@ -57,6 +62,8 @@ class Simulator(socketserver.ThreadingTCPServer):
         self.leftover = b""
         self.alter_command: Callable[[str], str] | None = None  # garbles what the machine receives
         self.alter_report: Callable[[str], str] | None = None  # garbles status reports
+        self.alter_answer: Callable[[str], str | None] | None = None  # garbles or drops answers to job lines
+        self.spindle_works = True
         self.lost_mm = 0.0  # end each jog this far short
         self.wrong_way = False
         self.home_position = 0.0
@@ -83,13 +90,18 @@ class Simulator(socketserver.ThreadingTCPServer):
     def report(self) -> bytes:
         # Real GRBL only includes the work offset now and then.
         self.reports += 1
-        x, y, z = (self.position[axis] for axis in AXES)
+        position = self.position  # replaced as a whole while moving, so one report never mixes two moments
+        x, y, z = (position[axis] for axis in AXES)
         pressed = ("P" if self.touching else "") + self.switches
         pins = f"|Pn:{pressed}" if pressed else ""
-        extra = f"|WCO:0.000,0.000,{self.work_z:.3f},0.000" if self.reports % 10 == 1 else ""
-        position = f"MPos:{x:.3f},{y:.3f},{z:.3f},0.000"
-        report = f"<{self.state}|{position}|Bf:35,254|FS:{self.feed:g},{self.spindle}{pins}{extra}>"
+        a, b, c = (value for value in self.offset().values())
+        extra = f"|WCO:{a:.3f},{b:.3f},{c:.3f},0.000" if self.reports % 10 == 1 else ""
+        state = "Hold:0" if self.paused and self.state == "Run" else self.state
+        report = f"<{state}|MPos:{x:.3f},{y:.3f},{z:.3f},0.000|Bf:35,254|FS:{self.feed:g},{self.spindle}{pins}{extra}>"
         return (self.alter_report(report) if self.alter_report else report).encode() + b"\r\n"
+
+    def offset(self) -> dict[str, float]:
+        return {**self.panel_zero, "Z": self.panel_zero["Z"] + self.work_z}
 
     def reply(self, command: str) -> list[str]:
         """Answer a command that finishes at once."""
@@ -100,8 +112,8 @@ class Simulator(socketserver.ThreadingTCPServer):
         if command == "$G":
             return [f"[GC:G0 G54 G17 G21 {'G91' if self.relative else 'G90'} G94 M5 M9 T0 F0 S0]"]
         if command == "$#":
-            zero = "0.000,0.000,0.000,0.000"
-            return [f"[G54:0.000,0.000,{self.work_z:.3f},0.000]", f"[G92:{zero}]", "[TLO:0.000]", f"[PRB:{self.probe_result}]"]
+            panel = ",".join(f"{self.panel_zero[axis]:.3f}" for axis in AXES)
+            return [f"[G54:0.000,0.000,{self.work_z:.3f},0.000]", f"[G92:{panel},0.000]", "[TLO:0.000]", f"[PRB:{self.probe_result}]"]
         if command == "G80G90":
             self.relative = False
             return []
@@ -122,6 +134,10 @@ class _Handler(socketserver.BaseRequestHandler):
 
     def setup(self) -> None:
         self._send_lock = threading.Lock()
+        self._queue_lock = threading.Lock()
+        self._blocks: list[tuple[dict[str, float], float]] = []  # accepted moves
+        self._held: str | None = None  # a job line that has not been accepted yet
+        self._working = False
 
     def send(self, data: bytes) -> None:
         try:
@@ -168,6 +184,7 @@ class _Handler(socketserver.BaseRequestHandler):
             sim._reset.set()  # the moving thread raises the alarm
             return
         sim.state = "Idle"
+        sim.spindle = 0
         self.send(BANNER)
 
     def _command(self, command: str) -> None:
@@ -177,6 +194,18 @@ class _Handler(socketserver.BaseRequestHandler):
             command = sim.alter_command(command)
         if command in sim.rejected:
             self.send(b"error:2\r\n")
+            return
+        if JOB_LINE.fullmatch(command) and "G53G1" in command or re.fullmatch(r"M3S\d+|M5|G4P[\d.]+", command):
+            if sim.state not in ("Idle", "Run"):
+                self.send(b"error:9\r\n")
+                return
+            with self._queue_lock:
+                self._held = command
+                if self._working:
+                    return
+                self._working = True
+                sim._reset.clear()
+            threading.Thread(target=self._work, daemon=True).start()
             return
         if sim.state not in ("Idle", "Alarm"):
             self.send(b"error:8\r\n")
@@ -197,6 +226,47 @@ class _Handler(socketserver.BaseRequestHandler):
         if -1 in sim.garbled and lines:
             lines[0] = lines[0][:-3] + "]"
         self.send("".join(f"{line}\r\n" for line in [*lines, "ok"]).encode())
+
+    def _work(self) -> None:
+        """Run job lines like GRBL: moves are accepted until the planner is full, other lines once it is empty."""
+        sim = self.server
+        at = dict(sim.position)  # the end of the last accepted move
+        while True:
+            with self._queue_lock:
+                line = self._held
+                moving = line is not None and line.startswith("G90")
+                if line is not None and (len(self._blocks) < PLANNER_BLOCKS if moving else not self._blocks):
+                    self._held = None
+                else:
+                    line = None
+                    if not self._blocks:
+                        sim.state, self._working = "Idle", False
+                        return
+            if line is None:
+                target, feed = self._blocks[0]
+                sim.state = "Run"
+                if self._travel(target, feed) != "arrived":
+                    self._blocks.clear()
+                    self._held, self._working = None, False
+                    sim.spindle = 0
+                    return
+                self._blocks.pop(0)
+                # A short wait, so that the next line can arrive before this looks idle.
+                deadline = time.monotonic() + 0.02
+                while not self._blocks and self._held is None and time.monotonic() < deadline:
+                    time.sleep(0.001)
+                continue
+            if moving:
+                words = {letter: float(value) for letter, value in re.findall(r"([XYZF])(-?[\d.]+)", line)}
+                at = {axis: words.get(axis, at[axis]) for axis in AXES}
+                self._blocks.append((dict(at), words.get("F", 100.0)))
+            elif line.startswith("G4"):
+                time.sleep(float(line[3:]) / sim.speed)
+            elif sim.spindle_works or line == "M5":
+                sim.spindle = int(line[3:] or 0)
+            answer = sim.alter_answer("ok") if sim.alter_answer else "ok"
+            if answer is not None:
+                self.send(f"{answer}\r\n".encode())
 
     def _travel(self, target: dict[str, float], feed: float, *, until_touch: bool = False) -> str:
         """Move in small steps. Returns why it ended."""
@@ -221,9 +291,15 @@ class _Handler(socketserver.BaseRequestHandler):
                 return "reset"
             if sim._cancel.is_set() and sim.state == "Jog":
                 return "cancel"
+            if sim.paused and sim.state == "Run":
+                begun += 0.002
+                time.sleep(0.002)
+                continue
             done = 1.0 if not length else min(1.0, (time.monotonic() - begun) * feed / 60 * sim.speed / length)
-            for axis, goal in target.items():
-                sim.position[axis] = start[axis] + (goal - start[axis]) * done
+            here = {axis: start[axis] + (goal - start[axis]) * done for axis, goal in target.items()}
+            sim.position = {**sim.position, **here}
+            if sim.state == "Run":
+                sim.path.append(tuple(sim.position[axis] for axis in AXES))
             if until_touch and sim.touching:
                 if not sim.clip and sim.surface is not None:
                     sim.position["Z"] = min(start["Z"], sim.surface + sim.tilt * sim.position["X"])

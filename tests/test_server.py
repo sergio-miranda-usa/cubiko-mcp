@@ -82,7 +82,7 @@ def test_tools_end_to_end(url, simulator, tmp_path):
 
     tools, status, backup, busy = asyncio.run(run())
     acting = {name for name, tool in tools.items() if not tool.annotations.read_only_hint}
-    assert acting == {"run_plan", "enter_reading", "stop", "backup_settings"}
+    assert acting == {"run_plan", "enter_reading", "stop", "backup_settings", "save_job"}
     asking = {name for name, tool in tools.items() if (tool.meta or {}).get("anthropic/requiresUserInteraction") is True}
     assert asking == {"run_plan", "enter_reading"}
     assert status.structured_content["state"] == "Idle"
@@ -150,3 +150,24 @@ def test_interrupting_the_call_stops_the_machine(url, simulator, mode):
     asyncio.run(run())
     assert simulator.state == "Idle" and simulator.position["X"] < 60
     assert b"\x85" in simulator.received
+
+
+def test_a_job_end_to_end(url, simulator):
+    async def run():
+        async with connected(url) as client:
+            await client.call_tool("test_connection", {})
+            for tool in ("plan_approval_test", "plan_homing", "plan_movement_test"):
+                await plan_and_run(client, tool)
+            job = "G21 G90\nG0 Z5\nM3 S8000\nG0 X10 Y10\nG1 Z-0.3 F100\nG1 X30 F300\nG0 Z5\nM5\nM30\n"
+            saved = await client.call_tool("save_job", {"name": "line.nc", "gcode": job})
+            assert not saved.is_error, saved.content
+            result = await plan_and_run(client, "plan_air_run", name="line.nc")
+            assert "started" in result.structured_content, result.content
+            for _ in range(200):
+                progress = (await client.call_tool("get_job_progress", {})).structured_content
+                if progress["state"] != "running":
+                    return progress
+                await asyncio.sleep(0.05)
+
+    assert asyncio.run(run())["state"] == "finished"
+    assert simulator.spindle == 0 and not any(c.startswith("M3") for c in simulator.commands)
