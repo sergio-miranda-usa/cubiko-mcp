@@ -278,7 +278,7 @@ Server logs are on the Pi: `sudo journalctl -u cubiko-mcp -n 50`.
 | The panel's own Probe | Unreliable for us. Worked with soft limits off and at least 15 mm of bit showing, then ended in an alarm |
 | Setting the height by touching the wood | Works, and gave the better cut |
 | Distance and backlash checks | Built, simulator only. Need calipers |
-| Z probe and surface map | Built, simulator only. The probe input has never shown a contact on our machine |
+| Z probe and surface map | The Z probe found a copper board with the Height Map Alignment Cable. Saving the zero is fixed in 0.4.1, simulator only. The surface map is simulator only |
 | Steps per mm correction, undoing a setting | Built, simulator only |
 | Air run | Works on the real machine |
 | Sending jobs, running the spindle, cutting | Two small jobs cut in wood with 0.3.0. One came out too deep, cause not proven |
