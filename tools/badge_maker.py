@@ -34,6 +34,7 @@ RPM = 10000
 FEED = 300
 OUTLINE_FEED = 500
 PLUNGE = 100
+DEEPEST_PASS = 0.2  # for the lettering
 CLEARANCE = 1.0
 MAX_MINUTES = 60
 MARGIN = 4.0  # between the text and the sides
@@ -260,9 +261,13 @@ def _begin(title: str, bit: str) -> list[str]:
 
 
 def _cut(path: Path_, depth: float) -> list[str]:
-    (x, y), rest = path[0], path[1:]
-    lines = [f"G0 X{x:.2f} Y{y:.2f}", f"G0 Z{CLEARANCE:g}", f"G1 Z{-depth:g} F{PLUNGE}"]
-    lines += [f"G1 X{x:.2f} Y{y:.2f}" + (f" F{FEED}" if index == 0 else "") for index, (x, y) in enumerate(rest)]
+    """Follow a stroke, and back again a little deeper if one pass would be too much for the small bit."""
+    passes = math.ceil(depth / DEEPEST_PASS - 1e-9)
+    lines = [f"G0 X{path[0][0]:.2f} Y{path[0][1]:.2f}", f"G0 Z{CLEARANCE:g}"]
+    for index in range(1, passes + 1):
+        lines.append(f"G1 Z{-depth * index / passes:g} F{PLUNGE}")
+        lines += [f"G1 X{x:.2f} Y{y:.2f}" + (f" F{FEED}" if n == 0 else "") for n, (x, y) in enumerate(path[1:])]
+        path = path[::-1]
     return [*lines, f"G0 Z{CLEARANCE:g}"]
 
 

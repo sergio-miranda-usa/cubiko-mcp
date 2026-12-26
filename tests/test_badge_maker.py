@@ -67,3 +67,11 @@ def test_what_cannot_be_made_is_refused(tmp_path, extra, message):
 
 def test_accents_are_drawn():
     assert len(maker.letter("É", 4, 0.5, 60)[1]) == len(maker.letter("E", 4, 0.5, 60)[1]) + 1
+
+
+def test_deep_strokes_take_several_passes():
+    moves = [m for m in read_program(maker.depth_test_job()).moves if m.feed is not None]
+    drops = [a.z - b.z for a, b in zip(moves, moves[1:]) if (a.x, a.y) == (b.x, b.y) and 0 > a.z > b.z]
+    assert drops and max(drops) <= maker.DEEPEST_PASS + 1e-6
+    entries = [b.z for b in moves if b.z < 0]
+    assert min(entries) == -0.4
