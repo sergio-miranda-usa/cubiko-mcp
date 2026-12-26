@@ -6,7 +6,7 @@ import pytest
 from cubiko_mcp.limits import LimitError, envelope_from_settings
 from cubiko_mcp.machine import COMMANDS, MachineError, Stopped
 from cubiko_mcp.routines import PLAN_LIFETIME, Read, distance_result
-from cubiko_mcp.simulator import SETTINGS
+from cubiko_mcp.simulator import SETTINGS, Refused
 
 
 def start(runner, plan):
@@ -244,9 +244,30 @@ def test_probe_sets_the_work_zero(homed, machine, runner, simulator):
     probe_ready(machine, simulator)
     result = start(runner, homed.probe(10, 25))
     assert result["contact_machine_z"] == pytest.approx(-20.0)
+    assert result["first_touch_machine_z"] == pytest.approx(-20.0)
+    assert result["touches_differ_by_mm"] == pytest.approx(0.0)
     assert simulator.work_z == -30.0
     assert not simulator.relative
+    assert simulator.motion == "G0"
     assert simulator.position["Z"] == 0.0
+
+
+def test_axis_words_are_refused_after_g80(simulator):
+    """GRBL's strict rule, seen on a real Cubiko: error 31 for G10 while G80 is active."""
+    simulator.reply("G80G90")
+    with pytest.raises(Refused) as refused:
+        simulator.reply("G10L2P1Z-36.631")
+    assert refused.value.code == 31
+
+
+def test_probe_sets_the_work_zero_when_g80_was_left_active(homed, machine, runner, simulator):
+    simulator.motion = "G80"  # version 0.4.0 left it like this
+    machine.set_z_zero(-36.631)
+    assert simulator.work_z == -36.631
+    simulator.motion = "G80"
+    probe_ready(machine, simulator)
+    start(runner, homed.probe(0, 25))
+    assert simulator.work_z == -20.0
 
 
 def test_surface_map(homed, machine, runner, simulator, tmp_path):
@@ -258,6 +279,7 @@ def test_surface_map(homed, machine, runner, simulator, tmp_path):
     result = start(runner, homed.surface_map((10, 60), (10, 60), 3, 3))
     assert len(result["points"]) == 9
     assert result["height_range_mm"] == pytest.approx(0.5)
+    assert simulator.motion == "G0"
     assert len(list(tmp_path.glob("surface-maps/*.json"))) == 1
 
 

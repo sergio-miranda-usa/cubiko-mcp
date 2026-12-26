@@ -214,7 +214,7 @@ Cubiko USB device: $DEVICE
 Audit log: sudo cubiko-log
 TEXT
     if [[ "$MONITOR" == 1 ]]; then
-        echo "Screen: open Cubiko monitor in the desktop menu, or http://127.0.0.1:$MONITOR_PORT/ on this Pi"
+        echo "Screen: http://127.0.0.1:$MONITOR_PORT/ on this Pi, or Accessories > Cubiko monitor in the desktop menu"
     else
         echo "Screen: off. To add it on a Pi with a desktop, run this installer with --ui"
     fi

@@ -223,7 +223,7 @@ This is the way that worked for us. It uses the machine's own panel, the clamped
 
 **Chatting from a Claude project instead of Terminal.** This works too, but the project chat runs in the cloud and can't reach the Pi itself. It hands the work to a Claude Code session on your Mac. The Mac must be awake with the Claude app open and the tunnel up. Start a new session on the Mac after each server update. Set up Part 3 first, and make sure the approval test prompt appears there too.
 
-**Seeing what it does on the Pi's screen.** The server runs without a screen unless you ask for one. If your Pi has a desktop, run the install command from Part 2 with `sudo bash -s -- --ui` in place of `sudo bash`. Then open **Cubiko monitor** in the desktop menu. It shows the status, Claude's requests, and the commands and replies. It is for looking only and can't stop the machine. This is new in version 0.4.0 and hasn't been tried on a real Pi yet.
+**Seeing what it does on the Pi's screen.** The server runs without a screen unless you ask for one. If your Pi has a desktop, run the install command from Part 2 with `sudo bash -s -- --ui` in place of `sudo bash`. Then open **Cubiko monitor** in the desktop menu, under Accessories. It shows the status, Claude's requests, and the commands and replies. It is for looking only and can't stop the machine. This is new in version 0.4.0.
 
 **Looking back.** From version 0.4.0, the server logs every request, command and reply. Read the log with `ssh -t PI_USER@PI_HOST.local sudo cubiko-log`, and add `--verify` to check that nobody changed it. The README explains [what it holds](https://github.com/sergio-miranda-usa/cubiko-mcp#the-audit-log).
 
@@ -282,18 +282,18 @@ Server logs are on the Pi: `sudo journalctl -u cubiko-mcp -n 50`.
 | Steps per mm correction, undoing a setting | Built, simulator only |
 | Air run | Works on the real machine |
 | Sending jobs, running the spindle, cutting | Two small jobs cut in wood with 0.3.0. One came out too deep, cause not proven |
-| Audit log, screen on the Pi | New in 0.4.0, tested on the simulator only |
+| Audit log, screen on the Pi | New in 0.4.0. The screen works on a real Pi |
 | Large files, more than one tool, pausing from chat | Not built |
 | Reopening the tunnel after a Mac restart | Not automated |
 
 ## What to do next
 
-These are the remaining calibration steps, in the recommended order. None has been run on a real machine, so treat each as a first try.
+These are the remaining calibration steps, in the recommended order. Only the touch of the Z probe has been run on a real machine, so treat each as a first try.
 
 1. **X and Y distance:** 100 mm on X and 80 mm on Y, with calipers (`plan_distance_check`). A ruler isn't accurate enough.
 2. **X and Y backlash**, with calipers (`plan_backlash_check`).
 3. **Z distance (25 mm) and backlash**, with calipers.
-4. **Z probe:** run `check_probe_clip`, then `plan_z_probe`. This needs the Cubiko's Height Map Alignment Cable. Use a bit, the cable and bare metal, such as the copper-clad board that comes with the machine.
+4. **Z probe:** run `check_probe_clip`, then `plan_z_probe`. Use version 0.4.1 or later, because 0.4.0 finds the surface but can't save the zero. This needs the Cubiko's Height Map Alignment Cable. Use a bit, the cable and bare metal, such as the copper-clad board that comes with the machine.
 5. **Surface map** of the same board (`plan_surface_map`).
 
 Keep the bit out for steps 1 to 3. Steps 4 and 5 are the only ones that need it in. Take your hands and calipers out and close the hood before you approve each reading, because the machine moves right after. We don't know yet whether opening the hood blocks movement, so never rely on it to.

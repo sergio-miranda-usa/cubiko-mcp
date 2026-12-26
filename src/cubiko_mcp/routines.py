@@ -559,8 +559,12 @@ class Runner:
         if isinstance(step, Move):
             return {"position": machine.move(step.target)}
         if isinstance(step, Touch):
-            self._contact = self._touch_twice(step.depth)
-            return {"contact_machine_z": self._contact}
+            first, self._contact = self._touch_twice(step.depth)
+            return {
+                "contact_machine_z": self._contact,
+                "first_touch_machine_z": first,
+                "touches_differ_by_mm": round(abs(first - self._contact), 3),
+            }
         if isinstance(step, SetZero):
             self.surface = round(self._contact - step.thickness, 3)
             previous = machine.set_z_zero(self.surface)
@@ -569,7 +573,8 @@ class Runner:
             return self._change_setting(step, undo=plan.kind == "undo")
         raise TypeError(f"Unknown step {step!r}")
 
-    def _touch_twice(self, depth: float) -> float:
+    def _touch_twice(self, depth: float) -> tuple[float, float]:
+        """Return the machine Z of a quick and then a slow touch."""
         machine = self._machine
         top = machine.position()["Z"]
         first = machine.probe_down(depth, FIRST_TOUCH_FEED)
@@ -580,7 +585,7 @@ class Runner:
         machine.move({"Z": top}, may_touch=True)
         if abs(first - second) > 0.1:
             raise MachineError(f"The two touches disagree (Z{first:g} and Z{second:g}), so no zero was set.")
-        return second
+        return first, second
 
     def _map_point(self, step: MapPoint) -> dict[str, float]:
         machine = self._machine

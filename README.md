@@ -4,7 +4,7 @@ An MCP server that lets Claude read and calibrate a Genmitsu Cubiko CNC router, 
 
 It never passes on G-code as it was written. A job is checked, turned into plain straight lines, and refused if it contains anything the server does not know. Everything it can write to the machine is listed in `Query`, `COMMANDS` and `STOP_BYTES` in [`machine.py`](src/cubiko_mcp/machine.py).
 
-**Status:** reading, homing and the 5 mm movement test work on a real Cubiko (firmware V44.20250807). The caliper checks, probing, surface map and steps per mm changes have only been tested on a simulator so far. **Jobs are new.** Two small ones have been cut on a real machine. The first came out about 2 mm deep instead of 0.3, although the controller reported the right height, and the cause was not proven. The second, after setting Z zero by touching the wood, came out shallow as planned.
+**Status:** reading, homing and the 5 mm movement test work on a real Cubiko (firmware V44.20250807). Probing found a real copper board with the Height Map Alignment Cable, but 0.4.0 could not save the zero. That is fixed in 0.4.1, on the simulator so far. The caliper checks, surface map and steps per mm changes have only been tested on a simulator so far. **Jobs are new.** Two small ones have been cut on a real machine. The first came out about 2 mm deep instead of 0.3, although the controller reported the right height, and the cause was not proven. The second, after setting Z zero by touching the wood, came out shallow as planned.
 
 New here? The [setup guide](docs/setup-guide.md) goes from an empty Raspberry Pi to a first cut, step by step.
 
@@ -27,7 +27,7 @@ The approval prompt is Claude Code's own, which it shows on every call, in every
 | `backup_settings` | Saves all settings to a dated file on the Pi |
 | `test_connection` | Sends 600 read-only questions and checks every answer |
 | `check_limit_switches` | Watches the X, Y and Z limit switches while you press them by hand |
-| `check_probe_clip` | Watches the probe clip while you touch it to the tool |
+| `check_probe_clip` | Watches the probe clip while you touch it to the bare metal and take it away |
 | `plan_...` | Works out a routine and shows its steps. Moves nothing |
 | `run_plan` | Runs the last plan. **Asks you first** |
 | `enter_reading` | Takes your caliper reading and makes the next move. **Asks you first** |
@@ -72,6 +72,7 @@ How it runs:
 - Travel is at most 1000 mm/min, and 300 for Z. Before cutting, the full USB test has to pass, and the spindle has to report its speed.
 - Every line names a complete position, so a line that was garbled can be sent again safely. If the machine leaves the path by more than 0.1 mm, goes too fast, changes its spindle speed or stops reporting, it is stopped. At 1000 mm/min it can still travel a few millimetres before that takes effect.
 - **A job goes on if the chat, the Mac or the tunnel disconnects.** If the Pi itself loses power or the USB cable comes out, the Cubiko finishes the few lines it has and may be left standing still **with the spindle on**. Use the emergency stop.
+- A Z zero from `plan_z_probe` stays stored after the Cubiko is switched off. Probe again after changing the bit or the material.
 - After a stop, set the Z zero again and home before the next job.
 
 ## Install on the Pi
@@ -139,7 +140,7 @@ The server runs without a screen by default. If your Pi has a desktop, you can a
 curl -fsSL https://raw.githubusercontent.com/sergio-miranda-usa/cubiko-mcp/main/install.sh | sudo bash -s -- --ui
 ```
 
-Then open **Cubiko monitor** in the desktop menu, or `http://127.0.0.1:8766/` in the Pi's browser. It shows the machine's status and position, the running job, the requests from Claude, and the lines sent to the Cubiko with its answers. Later updates keep your choice. `--headless` in place of `--ui` turns it off again.
+Then open **Cubiko monitor** in the desktop menu under Accessories, or `http://127.0.0.1:8766/` in the Pi's browser. It shows the machine's status and position, the running job, the requests from Claude, and the lines sent to the Cubiko with its answers. Later updates keep your choice. `--headless` in place of `--ui` turns it off again.
 
 ![The screen during an air run on the simulator](docs/monitor.png)
 

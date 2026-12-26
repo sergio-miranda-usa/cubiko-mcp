@@ -28,6 +28,14 @@ PLANNER_BLOCKS = 35
 JOB_LINE = re.compile(r"(?:[GXYZF]-?\d+(?:\.\d+)?)+")
 
 
+class Refused(ValueError):
+    """A command that GRBL answers with a certain error number."""
+
+    def __init__(self, code: int = 3) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 class Simulator(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -43,6 +51,7 @@ class Simulator(socketserver.ThreadingTCPServer):
         self.path: list[tuple[float, float, float]] = []  # where a job really went
         self.paused = False
         self.relative = False
+        self.motion = "G0"
         self.probe_result = "0.000,0.000,0.000,0.000:0"
         self.surface: float | None = -20.0  # machine Z where the tool touches metal
         self.tilt = 0.0  # how much the surface rises per mm of X
@@ -110,23 +119,26 @@ class Simulator(socketserver.ThreadingTCPServer):
         if command == "$I":
             return ["[VER:SIMULATOR.1.1f:]", "[OPT:VMZ0L,35,254]"]
         if command == "$G":
-            return [f"[GC:G0 G54 G17 G21 {'G91' if self.relative else 'G90'} G94 M5 M9 T0 F0 S0]"]
+            return [f"[GC:{self.motion} G54 G17 G21 {'G91' if self.relative else 'G90'} G94 M5 M9 T0 F0 S0]"]
         if command == "$#":
             panel = ",".join(f"{self.panel_zero[axis]:.3f}" for axis in AXES)
             return [f"[G54:0.000,0.000,{self.work_z:.3f},0.000]", f"[G92:{panel},0.000]", "[TLO:0.000]", f"[PRB:{self.probe_result}]"]
-        if command == "G80G90":
+        if match := re.fullmatch(r"(G0|G80)G90", command):
+            self.motion = match[1]
             self.relative = False
             return []
         if match := re.fullmatch(r"G10L2P1Z(-?[\d.]+)", command):
+            if self.motion == "G80":
+                raise Refused(31)  # GRBL allows no axis words at all in this mode
             self.work_z = float(match[1])
             return []
         if match := re.fullmatch(r"\$(\d+)=([\d.]+)", command):
             if match[1] not in self.settings:
-                raise ValueError
+                raise Refused
             if not self.ignore_settings:
                 self.settings[match[1]] = match[2]
             return []
-        raise ValueError
+        raise Refused
 
 
 class _Handler(socketserver.BaseRequestHandler):
@@ -180,6 +192,7 @@ class _Handler(socketserver.BaseRequestHandler):
     def _reset(self) -> None:
         sim = self.server
         sim.relative = False
+        sim.motion = "G0"
         if sim.state in ("Jog", "Run", "Home"):
             sim._reset.set()  # the moving thread raises the alarm
             return
@@ -219,8 +232,8 @@ class _Handler(socketserver.BaseRequestHandler):
             return
         try:
             lines = sim.reply(command)
-        except ValueError:
-            self.send(b"error:3\r\n")
+        except Refused as error:
+            self.send(f"error:{error.code}\r\n".encode())
             return
         sim.garbled = {count - 1 for count in sim.garbled}
         if -1 in sim.garbled and lines:
@@ -258,6 +271,7 @@ class _Handler(socketserver.BaseRequestHandler):
                 continue
             if moving:
                 words = {letter: float(value) for letter, value in re.findall(r"([XYZF])(-?[\d.]+)", line)}
+                sim.motion = "G1"
                 at = {axis: words.get(axis, at[axis]) for axis in AXES}
                 self._blocks.append((dict(at), words.get("F", 100.0)))
             elif line.startswith("G4"):
@@ -338,6 +352,7 @@ class _Handler(socketserver.BaseRequestHandler):
     def _probe(self, command: str) -> None:
         sim = self.server
         sim.relative = True
+        sim.motion = "G38.2"
         match = re.fullmatch(r"G91G21G38\.2Z(-[\d.]+)F(\d+)", command)
         assert match
         ended = self._travel({"Z": sim.position["Z"] + float(match[1])}, float(match[2]), until_touch=True)

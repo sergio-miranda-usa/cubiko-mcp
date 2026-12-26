@@ -111,8 +111,10 @@ def add_acting_tools(
 
     @mcp.tool(annotations=CHECK)
     def check_probe_clip() -> dict[str, Any]:
-        """Watch the probe input for up to 45 seconds. Before calling, ask the user to touch the clip to the metal
-        being probed (such as the copper board) while the cable's other end is attached, and then take it off again. Needed within 10 minutes before planning a probe. Moves nothing."""
+        """Watch the probe input for up to 45 seconds. Needed within 10 minutes before planning a probe. Moves
+        nothing. The cable's clip and its fork are the two ends of one circuit. With the fork on the bare metal being
+        probed (such as the copper board), ask the user first to do one of these: touch the clip to the metal and take
+        it away, or put the clip on the bit, bridge bit and metal with a metal tool and take the tool away."""
         return read(lambda: machine.watch_probe(45))
 
     @mcp.tool(annotations=CHECK)
@@ -165,7 +167,8 @@ def add_acting_tools(
         plate_thickness_mm: Annotated[float, Field(ge=0, le=25)], max_depth_mm: Annotated[float, Field(ge=1, le=38)]
     ) -> dict[str, Any]:
         """Plan finding the top of the stock at the current X and Y with the probe clip, and setting the Z work zero
-        there. Ask the user for the plate thickness, or use 0 when the tool touches metal stock directly. Set
+        there. The controller keeps that zero after it is switched off, so probe again after changing the bit or the
+        stock. Ask the user for the plate thickness, or use 0 when the tool touches metal stock directly. Set
         max_depth_mm just past where contact is expected. Run check_probe_clip first."""
         return propose(lambda: planner.probe(plate_thickness_mm, max_depth_mm))
 

@@ -48,7 +48,8 @@ COMMANDS = {
     "home": re.compile(r"\$H"),
     "jog": re.compile(r"\$J=G90G21G53(X\d{1,3}\.\d{3})?(Y\d{1,3}\.\d{3})?(Z-?\d{1,2}\.\d{3})?F\d{1,3}"),
     "probe": re.compile(r"G91G21G38\.2Z-\d{1,2}\.\d{3}F\d{1,2}"),
-    "absolute": re.compile(r"G80G90"),
+    # Ends probe mode. Not G80: GRBL refuses every axis word in that mode, even in G10. Moves nothing.
+    "absolute": re.compile(r"G0G90"),
     "zero": re.compile(r"G10L2P1Z-?\d{1,2}\.\d{3}"),
     "setting": re.compile(r"\$(20=[01]|10[012]=\d{3,4}\.\d{3})"),
     "cut": re.compile(r"G90G21G94G53G1X\d{1,3}\.\d{3}Y\d{1,3}\.\d{3}Z(0\.000|-\d{1,2}\.\d{3})F\d{1,4}"),
@@ -428,7 +429,7 @@ class Machine:
                 corridor=(start, goal),
                 may_touch=True,
             )
-            self._run("absolute", "G80G90", timeout=self._timeout)
+            self._run("absolute", "G0G90", timeout=self._timeout)
             result = grbl.parse_bracketed(replies).get("PRB", "")
             values, _, success = result.partition(":")
             if success != "1":
@@ -451,6 +452,7 @@ class Machine:
 
         def run() -> float:
             previous = self._g54_z()
+            self._run("absolute", "G0G90", timeout=self._timeout)  # G10 is refused while G80 is active
             self._run("zero", f"G10L2P1Z{machine_z:.3f}", timeout=self._timeout)
             if abs(self._g54_z() - machine_z) > 0.002:
                 raise MachineError("The Z work zero did not read back as it was set.")
