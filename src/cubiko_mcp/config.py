@@ -25,7 +25,8 @@ class ServerConfig:
     host: str
     port: int
     token: str
-    backup_dir: Path
+    state_dir: Path
+    monitor_port: int | None  # None is headless
 
 
 def _integer(env: Mapping[str, str], name: str, default: int) -> int:
@@ -59,12 +60,19 @@ def load_server(env: Mapping[str, str] = os.environ) -> ServerConfig:
         raise ConfigError(
             f"CUBIKO_TOKEN must be at least {MIN_TOKEN_LENGTH} characters. Create one with `openssl rand -hex 32`."
         )
+    monitor = env.get("CUBIKO_MONITOR", "").strip() or "0"
+    if monitor not in ("0", "1"):
+        raise ConfigError(f"CUBIKO_MONITOR must be 0 (headless) or 1 (with a screen), got {monitor!r}")
+    port, monitor_port = _integer(env, "CUBIKO_PORT", 8765), _integer(env, "CUBIKO_MONITOR_PORT", 8766)
+    if monitor == "1" and port == monitor_port:
+        raise ConfigError("CUBIKO_PORT and CUBIKO_MONITOR_PORT must differ.")
     # systemd sets STATE_DIRECTORY from the unit's StateDirectory= line.
     state = env.get("CUBIKO_STATE_DIR") or env.get("STATE_DIRECTORY") or "./cubiko-state"
     return ServerConfig(
         machine=load_machine(env),
         host=host,
-        port=_integer(env, "CUBIKO_PORT", 8765),
+        port=port,
         token=token,
-        backup_dir=Path(state) / "settings-backups",
+        state_dir=Path(state),
+        monitor_port=monitor_port if monitor == "1" else None,
     )

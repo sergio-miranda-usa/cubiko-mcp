@@ -101,7 +101,8 @@ You can run the installer again at any time. It keeps an existing account, key, 
 
 - a `cubiko` account with the server in `/opt/cubiko`
 - the settings in `/etc/cubiko-mcp.env`, readable only by root, with a random access token and the Cubiko's USB device
-- a service that starts on every boot
+- a service that starts on every boot, without a screen unless you ask for one
+- the `cubiko-log` and `cubiko-check` commands
 - a rule that keeps ModemManager from using the Cubiko's USB port
 
 ### 3. Check the connection
@@ -130,12 +131,52 @@ The first opens a tunnel in the background and is needed again after your comput
 
 Then ask Claude for the Cubiko's status.
 
+## The screen
+
+The server runs without a screen by default. If your Pi has a desktop, you can add one by running the installer with `--ui`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sergio-miranda-usa/cubiko-mcp/main/install.sh | sudo bash -s -- --ui
+```
+
+Then open **Cubiko monitor** in the desktop menu, or `http://127.0.0.1:8766/` in the Pi's browser. It shows the machine's status and position, the running job, the requests from Claude, and the lines sent to the Cubiko with its answers. Later updates keep your choice. `--headless` in place of `--ui` turns it off again.
+
+![The screen during an air run on the simulator](docs/monitor.png)
+
+- It is for looking only. It has no buttons, so **it can't stop the machine**.
+- It never contacts the Cubiko itself. While a move or job runs the status is live. Otherwise it is the last one the server read, with its age.
+- It listens on the Pi only and needs no token, so anyone logged in on the Pi can read it. To see it from your own computer, add `-L 8766:127.0.0.1:8766` to the tunnel command.
+
+## The audit log
+
+With or without the screen, the server logs what happens in `/var/lib/cubiko/audit`. To read it on the Pi:
+
+```bash
+sudo cubiko-log                # the last 100 records
+sudo cubiko-log --lines 0      # everything
+sudo cubiko-log --verify       # check that no record was changed or removed
+```
+
+It holds, with times in UTC:
+
+- every request, with the program that sent it, its arguments and how it ended. For `run_plan` that is the text you were asked to approve
+- every line sent to the Cubiko and every line it answered, including stops and alarms
+- the start and end of each job, and of the server
+- requests with a missing or wrong token
+
+Left out: the constant position checks, except changes of state and one every 10 seconds during a job, and the hundreds of questions of a connection test, except its result. Texts over 2,000 characters, such as larger job files, are logged as a fingerprint. The access token is never logged. `cubiko-check` works outside the server and is not logged.
+
+The log shows which program asked, not which person, and that a plan was run, not who tapped approve. Each record holds a fingerprint of the one before it, so `--verify` finds changed, inserted or missing records. It can't notice that the very last ones were cut off, or that someone with administrator rights rebuilt the whole log. For that, keep a copy somewhere else.
+
+If the log can't be written, for example because the disk is full, the server refuses to run any plan. A job that is already running goes on. Old files are never deleted: expect a few megabytes on a busy day.
+
 ## Ports and security
 
 | Port | Listens on | Open it? |
 | --- | --- | --- |
 | 22 (SSH) | The Pi | Home network only. Never forward it from your router |
 | 8765 (MCP) | 127.0.0.1 on the Pi | No. The server refuses to start on any other kind of address |
+| 8766 (screen, if you turn it on) | 127.0.0.1 on the Pi | No |
 
 - Every request needs the token as well as the tunnel.
 - Use SSH keys, and once they work set `PasswordAuthentication no` in the Pi's SSH configuration.
@@ -143,7 +184,7 @@ Then ask Claude for the Cubiko's status.
 
 ## Update
 
-While the machine is idle, run this on the Pi:
+While the machine is idle and no job is running, run this on the Pi. Restarting the server stops a running job.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sergio-miranda-usa/cubiko-mcp/main/install.sh | sudo bash
@@ -160,3 +201,7 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 ```
 
 `simulate` prints a `CUBIKO_DEVICE` value to use in place of the USB device. The simulator copies the settings of one real Cubiko and moves faster than the real machine.
+
+## License
+
+[MIT](LICENSE)

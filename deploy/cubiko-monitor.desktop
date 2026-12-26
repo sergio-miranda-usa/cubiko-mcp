@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Cubiko monitor
+Comment=See the Cubiko's status, Claude's requests and the commands sent
+Exec=xdg-open http://127.0.0.1:8766/
+Icon=utilities-system-monitor
+Terminal=false
+Categories=Utility;

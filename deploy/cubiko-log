@@ -1,0 +1,5 @@
+#!/bin/sh
+# Shows the Cubiko server's audit log. Options: --lines N (0 for all), --verify.
+[ "$(id -u)" -eq 0 ] || { echo "Run this with sudo: sudo cubiko-log" >&2; exit 1; }
+cd /
+exec runuser -u cubiko -- /opt/cubiko/venv/bin/cubiko-mcp log --dir /var/lib/cubiko/audit "$@"

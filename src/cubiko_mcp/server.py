@@ -4,16 +4,20 @@ import hmac
 import json
 import logging
 import os
+import signal
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import uvicorn
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp_types import ToolAnnotations
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__
+from . import monitor
+from .audit import AuditLog
 from .calibration import SAVE, add_acting_tools, read
 from .config import ServerConfig
 from .jobs import JobStore
@@ -51,8 +55,9 @@ READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=
 class BearerToken:
     """Rejects any HTTP request that does not carry the configured token."""
 
-    def __init__(self, app: ASGIApp, token: str) -> None:
+    def __init__(self, app: ASGIApp, token: str, audit: AuditLog) -> None:
         self._app = app
+        self._audit = audit
         self._expected = f"Bearer {token}".encode()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -63,6 +68,7 @@ class BearerToken:
         if scope["type"] == "http" and hmac.compare_digest(supplied, self._expected):
             await self._app(scope, receive, send)
             return
+        self._audit.request_refused("Missing or wrong access token")
         if scope["type"] == "http":
             headers = [(b"content-type", b"text/plain"), (b"www-authenticate", b"Bearer")]
             await send({"type": "http.response.start", "status": 401, "headers": headers})
@@ -82,8 +88,29 @@ def save_backup(directory: Path, settings: list[dict[str, Any]], firmware: dict[
     return path
 
 
-def build_server(machine: Machine, backup_dir: Path) -> MCPServer:
-    mcp = MCPServer("cubiko", instructions=INSTRUCTIONS, version=__version__)
+class LoggedServer(MCPServer):
+    """Writes every tool call to the audit log, before it starts and after it ends."""
+
+    def __init__(self, audit: AuditLog) -> None:
+        super().__init__("cubiko", instructions=INSTRUCTIONS, version=__version__)
+        self._audit = audit
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Context | None = None) -> Any:
+        params = context.session.client_params if context else None
+        client = params.client_info if params else None
+        call = self._audit.call_started(name, arguments, f"{client.name} {client.version}" if client else "unknown")
+        try:
+            result = await super().call_tool(name, arguments, context)
+        except BaseException as error:
+            self._audit.call_ended(call, str(error) or f"Interrupted ({type(error).__name__})")
+            raise
+        self._audit.call_ended(call, None)
+        return result
+
+
+def build_server(machine: Machine, state_dir: Path, audit: AuditLog) -> tuple[MCPServer, Runner]:
+    backup_dir = state_dir / "settings-backups"
+    mcp = LoggedServer(audit)
 
     def backup() -> dict[str, Any]:
         settings = machine.settings()
@@ -97,8 +124,9 @@ def build_server(machine: Machine, backup_dir: Path) -> MCPServer:
             raise MachineError(f"Could not write the backup in {backup_dir}: {error}") from error
         return {"file": str(path), "settings_saved": len(settings)}
 
-    runner = Runner(machine, backup_dir.parent, backup)
-    add_acting_tools(mcp, machine, Planner(machine, runner), runner, JobStore(backup_dir.parent / "jobs"))
+    runner = Runner(machine, state_dir, backup)
+    runner.on_event = audit.record
+    add_acting_tools(mcp, machine, Planner(machine, runner), runner, JobStore(state_dir / "jobs"), audit)
 
     # Plain functions: the SDK runs them in worker threads, so serial reads don't block the server.
     @mcp.tool(annotations=READ)
@@ -131,22 +159,32 @@ def build_server(machine: Machine, backup_dir: Path) -> MCPServer:
         """Save a copy of all GRBL settings to a new file on the Pi. Changes nothing on the machine."""
         return read(backup)
 
-    return mcp
+    return mcp, runner
 
 
-def build_app(config: ServerConfig, machine: Machine) -> ASGIApp:
-    mcp = build_server(machine, config.backup_dir)
-    return BearerToken(mcp.streamable_http_app(host=config.host), config.token)
+def build_app(config: ServerConfig, machine: Machine, audit: AuditLog) -> tuple[ASGIApp, Runner]:
+    machine.observer = audit.machine_line
+    mcp, runner = build_server(machine, config.state_dir, audit)
+    return BearerToken(mcp.streamable_http_app(host=config.host), config.token, audit), runner
 
 
 def serve(config: ServerConfig) -> None:
     logging.getLogger("cubiko_mcp").setLevel(logging.INFO)
+    audit = AuditLog(config.state_dir / "audit")
+    audit.record("server_started", version=__version__, screen=config.monitor_port is not None)
     machine = Machine(config.machine)
+    app, runner = build_app(config, machine, audit)
+    if config.monitor_port is not None:
+        monitor.start(monitor.build_monitor(machine, runner, audit), config.monitor_port)
+    # uvicorn passes a stop from systemd on once it has shut down. The default action would end the process
+    # there, before the cleanup below could stop a running job.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     # The machine is not contacted until the first tool call.
     try:
         # Open connections must not delay the close below, which stops a running job.
-        uvicorn.run(
-            build_app(config, machine), host=config.host, port=config.port, log_level="info", timeout_graceful_shutdown=3
-        )
+        uvicorn.run(app, host=config.host, port=config.port, log_level="info", timeout_graceful_shutdown=3)
     finally:
         machine.close()
+        runner.wait_for_job(5)
+        audit.record("server_stopped")
+        audit.close()

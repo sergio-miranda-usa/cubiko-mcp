@@ -110,6 +110,19 @@ class Machine:
         self._latest: dict[str, Any] | None = None
         # The latest raw traffic, for diagnosing a machine that answers unexpectedly.
         self.transcript: deque[str] = deque(maxlen=500)
+        # Told about every line, for the audit log. It must not block or raise.
+        self.observer: Callable[[str, str], None] = lambda kind, text: None
+        self._latest_at = 0.0
+
+    def last_known(self) -> dict[str, Any]:
+        """The last status that was read, without contacting the machine or waiting for it."""
+        latest = self._latest
+        return {
+            "connected": self._port is not None,
+            "homed": self._session.envelope is not None,
+            "status": latest,
+            "status_age_seconds": round(time.monotonic() - self._latest_at, 1) if latest else None,
+        }
 
     def close(self) -> None:
         if self._phase is not None:
@@ -162,6 +175,7 @@ class Machine:
             faults = []
             if self._status()["state"] == "Idle":
                 self._clear_line()
+            self.observer("quiet", "on")
             for number in range(rounds):
                 query = (Query.MODES, Query.OFFSETS, Query.FIRMWARE)[number % 3]
                 try:
@@ -176,13 +190,18 @@ class Machine:
                     sent = query.value.decode().strip()
                     faults.append(f"{sent} gave a different answer in round {number + 1}: {answer} instead of {usual}")
             self._session.link_tested = not faults
+            self.observer("quiet", "off")
+            self.observer("note", f"Connection test: {rounds * 2} questions, {len(faults)} faults. {' | '.join(faults[:10])}".strip())
             result = {"passed": not faults, "queries": rounds * 2, "faults": faults[:10], "fault_count": len(faults)}
             if self._first_rejection:
                 # Not a fault of this test, but worth telling apart from noise.
                 result["first_command_after_connecting"] = self._first_rejection
             return result
 
-        return self._locked(test)
+        try:
+            return self._locked(test)
+        finally:
+            self.observer("quiet", "off")
 
     def check_link(self, rounds: int = QUICK_LINK_ROUNDS) -> None:
         """A quick connection test, run before each approved routine that moves the machine."""
@@ -509,6 +528,7 @@ class Machine:
 
     def _drop(self) -> None:
         if self._port is not None:
+            self.observer("note", "Connection closed")
             try:
                 self._port.close()
             except (serial.SerialException, OSError):
@@ -541,6 +561,7 @@ class Machine:
         self._banner = None
         self._line_clear = False
         self._first_rejection = None
+        self.observer("note", f"Connected to {self._config.device}")
 
     def _drain(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
@@ -550,6 +571,7 @@ class Machine:
     def _write(self, data: bytes, shown: str) -> None:
         assert self._port is not None
         self.transcript.append(f"> {shown}")
+        self.observer("sent", shown)
         self._port.write(data)
 
     def _send(self, query: Query) -> None:
@@ -586,6 +608,7 @@ class Machine:
         raw, self._buffer = self._buffer.split(b"\n", 1)
         line = raw.decode("ascii", errors="backslashreplace").strip()
         self.transcript.append(f"< {line}")
+        self.observer("received", line)
         if line.startswith("Grbl "):
             self._banner = line
             self._offset = None
@@ -611,7 +634,7 @@ class Machine:
                 report["last_alarm"] = self._last_alarm
         if self._last_message:
             report["last_message"] = self._last_message
-        self._latest = report
+        self._latest, self._latest_at = report, time.monotonic()
         return report
 
     def _status(self) -> dict[str, Any]:

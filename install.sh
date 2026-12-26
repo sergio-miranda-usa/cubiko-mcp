@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Installs or updates the Cubiko MCP server on a Raspberry Pi.
 #
-#   sudo bash install.sh
+#   sudo bash install.sh              headless, or as it was set up before
+#   sudo bash install.sh --ui         with a screen, for a Pi with a desktop
+#   sudo bash install.sh --headless   without the screen again
 #
 # Safe to run again at any time, including after some of the manual steps: it
 # keeps an existing account, key, token and settings, and only adds what is
@@ -20,6 +22,8 @@ KEY="$HOME_DIR/.ssh/id_ed25519"
 ENV_FILE=/etc/cubiko-mcp.env
 UNIT=/etc/systemd/system/cubiko-mcp.service
 CHECK=/usr/local/bin/cubiko-check
+LOG=/usr/local/bin/cubiko-log
+LAUNCHER=/usr/share/applications/cubiko-monitor.desktop
 UDEV_RULES=/etc/udev/rules.d/99-cubiko.rules
 COMPILED=cffi,cryptography,pydantic-core,rpds-py
 
@@ -150,6 +154,7 @@ configure() {
     local token
     token="$(get_setting CUBIKO_TOKEN)"
     ((${#token} >= 32)) || set_setting CUBIKO_TOKEN "$(openssl rand -hex 32)"
+    [[ -z "$MONITOR" ]] || set_setting CUBIKO_MONITOR "$MONITOR"
     DEVICE="$(get_setting CUBIKO_DEVICE)"
     if [[ -z "$DEVICE" || "$DEVICE" == *CHANGE_ME* || "$DEVICE" == *YOUR_DEVICE* ]]; then
         DEVICE=""
@@ -158,10 +163,25 @@ configure() {
     fi
 }
 
+set_up_screen() {
+    MONITOR="$(get_setting CUBIKO_MONITOR)"
+    MONITOR_PORT="$(get_setting CUBIKO_MONITOR_PORT)"
+    MONITOR_PORT="${MONITOR_PORT:-8766}"
+    if [[ "$MONITOR" == 1 ]]; then
+        step "Adding the Cubiko monitor to the desktop menu"
+        install -d /usr/share/applications
+        sed "s/:8766/:$MONITOR_PORT/" "$APP/deploy/cubiko-monitor.desktop" >"$LAUNCHER"
+        chmod 644 "$LAUNCHER"
+    else
+        rm -f "$LAUNCHER"
+    fi
+}
+
 start_service() {
     step "Setting up start on boot"
     install -m 644 "$APP/deploy/cubiko-mcp.service" "$UNIT"
     install -m 755 "$APP/deploy/cubiko-check" "$CHECK"
+    install -m 755 "$APP/deploy/cubiko-log" "$LOG"
     systemctl daemon-reload
     [[ -n "$DEVICE" ]] || return 0
     systemctl enable --quiet cubiko-mcp
@@ -191,6 +211,14 @@ TEXT
 
 Installed. The server is running and starts on every boot.
 Cubiko USB device: $DEVICE
+Audit log: sudo cubiko-log
+TEXT
+    if [[ "$MONITOR" == 1 ]]; then
+        echo "Screen: open Cubiko monitor in the desktop menu, or http://127.0.0.1:$MONITOR_PORT/ on this Pi"
+    else
+        echo "Screen: off. To add it on a Pi with a desktop, run this installer with --ui"
+    fi
+    cat <<TEXT
 
 NEXT, on this Pi. Only while the Cubiko is idle and you can reach its emergency
 stop, because connecting may restart its controller:
@@ -208,6 +236,13 @@ TEXT
 }
 
 main() {
+    MONITOR=""
+    case "${1:-}" in
+        "") ;;
+        --ui) MONITOR=1 ;;
+        --headless) MONITOR=0 ;;
+        *) die "unknown option $1. Use --ui, --headless or nothing." ;;
+    esac
     ((EUID == 0)) || die "run this with sudo: sudo bash install.sh"
     if systemctl is-active --quiet cubiko-mcp; then
         ask "This restarts the server. Press Enter if the Cubiko is not running a job (Ctrl-C to stop): "
@@ -215,6 +250,7 @@ main() {
     cd /
     DEVICE=""
     PORT=8765
+    MONITOR_PORT=8766
     REPO=""
     install_packages
     create_account
@@ -222,6 +258,7 @@ main() {
     install_app
     protect_port
     configure
+    set_up_screen
     start_service
     finish
 }

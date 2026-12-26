@@ -38,7 +38,7 @@ Cubiko
 - **The tunnel** is needed because the server only answers on the Pi itself. Claude on the web, on a phone or in the cloud can't reach it directly.
 - **The access token** is a password that the installer creates on the Pi. Claude Code sends it with every request.
 
-The code is at <https://github.com/sergio-miranda-usa/cubiko-mcp>. The repo is public, so you don't need a GitHub account or key to install it. **It has no license yet**, so being able to read it doesn't give you permission to reuse it. Ask the owner before you copy, change or share the code.
+The code is at <https://github.com/sergio-miranda-usa/cubiko-mcp>. The repo is public, so you don't need a GitHub account or key to install it. It has the [MIT license](https://github.com/sergio-miranda-usa/cubiko-mcp/blob/main/LICENSE), so you may use, change and share it.
 
 ## What you need
 
@@ -223,6 +223,10 @@ This is the way that worked for us. It uses the machine's own panel, the clamped
 
 **Chatting from a Claude project instead of Terminal.** This works too, but the project chat runs in the cloud and can't reach the Pi itself. It hands the work to a Claude Code session on your Mac. The Mac must be awake with the Claude app open and the tunnel up. Start a new session on the Mac after each server update. Set up Part 3 first, and make sure the approval test prompt appears there too.
 
+**Seeing what it does on the Pi's screen.** The server runs without a screen unless you ask for one. If your Pi has a desktop, run the install command from Part 2 with `sudo bash -s -- --ui` in place of `sudo bash`. Then open **Cubiko monitor** in the desktop menu. It shows the status, Claude's requests, and the commands and replies. It is for looking only and can't stop the machine. This is new in version 0.4.0 and hasn't been tried on a real Pi yet.
+
+**Looking back.** From version 0.4.0, the server logs every request, command and reply. Read the log with `ssh -t PI_USER@PI_HOST.local sudo cubiko-log`, and add `--verify` to check that nobody changed it. The README explains [what it holds](https://github.com/sergio-miranda-usa/cubiko-mcp#the-audit-log).
+
 **Replacing the token**, for example if it was in a photo:
 
 1. Run these from your Mac. The second prints a new token at the end:
@@ -260,7 +264,7 @@ We have replaced our token once.
 
 Server logs are on the Pi: `sudo journalctl -u cubiko-mcp -n 50`.
 
-**About USB faults:** we saw one garbled reply in a 600-question test on the first day. Twice, a command was rejected with error 2 right after connecting. That is probably a stray character at the start, but it isn't proven. Version 0.3.1 checks for it separately, and hasn't run on the real machine yet. A fault later in a session means a bad connection: don't cut until several tests in a row are clean. GRBL's USB link has no error checking. During a job, the server sends an unclear line again and stops the machine if it leaves its path.
+**About USB faults:** we saw one garbled reply in a 600-question test on the first day. Twice, a command was rejected with error 2 right after connecting. That is probably a stray character at the start, but it isn't proven. Version 0.3.1 and later check for it separately, which hasn't run on the real machine yet. A fault later in a session means a bad connection: don't cut until several tests in a row are clean. GRBL's USB link has no error checking. During a job, the server sends an unclear line again and stops the machine if it leaves its path.
 
 ## What works and what doesn't yet
 
@@ -278,6 +282,7 @@ Server logs are on the Pi: `sudo journalctl -u cubiko-mcp -n 50`.
 | Steps per mm correction, undoing a setting | Built, simulator only |
 | Air run | Works on the real machine |
 | Sending jobs, running the spindle, cutting | Two small jobs cut in wood with 0.3.0. One came out too deep, cause not proven |
+| Audit log, screen on the Pi | New in 0.4.0, tested on the simulator only |
 | Large files, more than one tool, pausing from chat | Not built |
 | Reopening the tunnel after a Mac restart | Not automated |
 

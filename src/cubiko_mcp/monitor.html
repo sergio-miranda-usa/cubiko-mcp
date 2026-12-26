@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cubiko</title>
+<style>
+:root { color-scheme: light dark;
+  --back: light-dark(#f3f4f2, #14181a); --card: light-dark(#fff, #1d2326); --ink: light-dark(#1b2326, #e8ecea);
+  --soft: light-dark(#5a666a, #9aa7a9); --line: light-dark(#dcdfdb, #30393c);
+  --good: light-dark(#1f7a4d, #5cc98f); --busy: light-dark(#a35a00, #f0ad4e); --bad: light-dark(#b3261e, #ff8a80);
+  --sent: light-dark(#15599c, #7db8f5); }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 12px; background: var(--back); color: var(--ink); font: 15px/1.4 system-ui, sans-serif;
+  display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); height: 100vh;
+  grid-template-rows: auto auto minmax(0, 1fr); }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--soft); }
+.wide { grid-column: 1 / -1; }
+#status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 28px; }
+#state { font-size: 30px; font-weight: 700; }
+#state.good { color: var(--good); } #state.busy { color: var(--busy); } #state.bad { color: var(--bad); }
+.axis { font-size: 22px; font-variant-numeric: tabular-nums; }
+.axis b, .soft { color: var(--soft); font-weight: 400; }
+#note { flex-basis: 100%; }
+#warning { color: var(--bad); font-weight: 600; }
+#warning:empty, #job:empty { display: none; }
+progress { width: 100%; height: 10px; accent-color: var(--busy); }
+.list { overflow: auto; }
+.panel { grid-row: 3; display: flex; flex-direction: column; min-height: 0; }
+.row { display: grid; gap: 0 10px; padding: 3px 0; border-top: 1px solid var(--line); }
+.call { grid-template-columns: 66px minmax(0, 1fr) auto; }
+.traffic { grid-template-columns: 66px 20px minmax(0, 1fr); font: 13px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; }
+.row time { color: var(--soft); font-variant-numeric: tabular-nums; }
+.row span { overflow-wrap: anywhere; }
+.error { color: var(--bad); grid-column: 2 / -1; }
+.sent { color: var(--sent); } .status, .note { color: var(--soft); } .alarm { color: var(--bad); font-weight: 600; }
+@media (max-width: 760px) { body { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; height: auto; }
+  .panel { grid-row: auto; }
+  .list { max-height: 45vh; } }
+</style>
+</head>
+<body>
+<section class="wide" id="status" aria-live="polite">
+  <span id="state">Loading</span><span id="axes"></span><span id="spindle"></span>
+  <span id="note" class="soft"></span><span id="warning" class="wide"></span>
+</section>
+<section class="wide" id="job"></section>
+<section class="panel"><h2>Requests from Claude (MCP)</h2><div id="usage" class="soft"></div><div id="calls" class="list"></div></section>
+<section class="panel"><h2>Cubiko commands and replies</h2><div class="soft"><span class="sent">→ sent</span> &nbsp; ← received</div><div id="lines" class="list"></div></section>
+<script>
+const at = id => document.getElementById(id);
+const make = (tag, name, text) => { const e = document.createElement(tag); e.className = name; e.textContent = text; return e; };
+const clock = iso => new Date(iso).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false});
+const ago = s => s < 90 ? `${Math.round(s)} seconds ago` : s < 5400 ? `${Math.round(s / 60)} minutes ago` : `${Math.round(s / 3600)} hours ago`;
+const MARKS = {sent: "→", received: "←", status: "←", note: "·"};
+
+function fill(box, rows, key) {
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.replaceChildren(...rows);
+}
+function show(d) {
+  const m = d.machine, s = m.status, live = s && m.status_age_seconds < 5;
+  const state = !s ? "Not contacted yet" : !m.connected ? "Not connected" : s.state;
+  at("state").textContent = state;
+  at("state").className = state === "Idle" ? "good" : /Alarm|Not connected/.test(state) ? "bad" : s ? "busy" : "";
+  at("axes").replaceChildren(...(s && s.machine_position ? ["X", "Y", "Z"] : []).map(a => {
+    const e = make("span", "axis", ""); e.append(make("b", "", a + " "), s.machine_position[a].toFixed(2) + "\u2003"); return e; }));
+  at("spindle").textContent = s ? (s.spindle_speed ? `Spindle ${s.spindle_speed} rpm` : "Spindle off") : "";
+  at("note").textContent = !s ? "The server contacts the Cubiko when Claude first asks for something."
+    : live ? "Live" : `Last read ${ago(m.status_age_seconds)}. This may have changed since, for example from the panel.`;
+  const alarm = s && s.state === "Alarm" && s.last_alarm;
+  at("warning").textContent = [alarm && `Alarm ${alarm.code}: ${alarm.meaning}`,
+    d.audit_problem && `The audit log can't be written: ${d.audit_problem}`].filter(Boolean).join(" ");
+  const j = d.job, rows = [];
+  if (j) {
+    rows.push(make("h2", "", "Job"), make("div", "", `${j.title}: ${j.state}, ${j.lines_accepted} of ${j.lines_total} lines, ` +
+      `${j.minutes_elapsed} of about ${j.minutes_expected} minutes`));
+    if (j.state === "running") { const p = make("progress", "", ""); p.max = j.lines_total; p.value = j.lines_accepted; rows.push(p); }
+    if (j.error) rows.push(make("div", "alarm", j.error));
+  }
+  fill(at("job"), rows, JSON.stringify(j));
+  const last = d.mcp.clients.map(c => `${c.name}, last at ${clock(c.last_heard)}`).join("; ") || "No client yet";
+  at("usage").textContent = `${d.mcp.calls} requests, ${d.mcp.errors} failed. ${last}. Server ${d.version}, started ${ago(d.seconds_running)}.`;
+  fill(at("calls"), d.mcp.recent.map(c => { const r = make("div", "row call", "");
+    r.append(make("time", "", clock(c.time)), make("span", "", c.tool), make("span", "soft", `${c.state === "running" ? "running, " : ""}${c.seconds} s`));
+    if (c.error) r.append(make("span", "error", c.error)); return r; }), JSON.stringify(d.mcp.recent));
+  const box = at("lines"), end = d.lines.at(-1);
+  if (box.dataset.key !== JSON.stringify(end || "")) {
+    const following = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    fill(box, d.lines.map(l => { const r = make("div", "row traffic", "");
+      const kind = /^(ALARM|error)/.test(l.text) ? "alarm" : l.kind;
+      r.append(make("time", "", clock(l.time)), make("span", kind, MARKS[l.kind]), make("span", kind, l.text)); return r; }), JSON.stringify(end || ""));
+    if (following) box.scrollTop = box.scrollHeight;
+  }
+}
+async function refresh() {
+  try { show(await (await fetch("data", {signal: AbortSignal.timeout(4000)})).json()); }
+  catch { at("state").textContent = "Server not answering"; at("state").className = "bad"; at("note").textContent = "What is shown below is old."; }
+  setTimeout(refresh, 1000);
+}
+refresh();
+</script>
+</body>
+</html>

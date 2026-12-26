@@ -23,6 +23,7 @@ from mcp_types import ToolAnnotations
 from pydantic import Field
 
 from . import jobs
+from .audit import AuditLog
 from .machine import Machine, MachineError
 from .routines import Plan, Planner, Runner
 
@@ -57,7 +58,7 @@ SAVE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint
 
 
 def add_acting_tools(
-    mcp: MCPServer, machine: Machine, planner: Planner, runner: Runner, store: jobs.JobStore
+    mcp: MCPServer, machine: Machine, planner: Planner, runner: Runner, store: jobs.JobStore, audit: AuditLog
 ) -> None:
     job_planner = jobs.JobPlanner(machine, planner, runner, store)
 
@@ -69,6 +70,8 @@ def add_acting_tools(
         params = ctx.session.client_params
         client = params.client_info if params else None
         check_client(client.name if client else "unknown", client.version if client else "")
+        if audit.problem:
+            raise ToolError(f"Nothing was done, because the audit log can't be written: {audit.problem}")
         try:
             return await anyio.to_thread.run_sync(lambda: read(action), abandon_on_cancel=True)
         except anyio.get_cancelled_exc_class():

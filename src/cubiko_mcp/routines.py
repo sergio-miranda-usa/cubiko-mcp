@@ -392,6 +392,8 @@ class Runner:
         self.distance_results: dict[str, dict[str, Any]] = {}
         self.air_runs: set[str] = set()  # jobs that finished an air run
         self.job: dict[str, Any] | None = None  # the last job that was started
+        self._job_thread: threading.Thread | None = None
+        self.on_event: Callable[..., None] = lambda event, **data: None  # for the audit log
 
     def propose(self, plan: Plan) -> dict[str, Any]:
         """Remember a plan, so that this plan and no other can be approved next."""
@@ -477,6 +479,7 @@ class Runner:
             "seconds": plan.seconds, "started_at": time.monotonic(),
         }  # fmt: skip
         self.job = job
+        self.on_event("job_started", title=plan.title, file_and_place=plan.details["key"], zero=plan.details["zero"])
 
         def work() -> None:
             try:
@@ -491,12 +494,18 @@ class Runner:
                 job.update(state="failed", error=str(error))
             finally:
                 job["ended_at"] = time.monotonic()
+                self.on_event("job_ended", title=plan.title, **{k: job[k] for k in ("state", "done", "total", "error") if k in job})
 
-        threading.Thread(target=work, daemon=True, name="job").start()
+        self._job_thread = threading.Thread(target=work, daemon=True, name="job")
+        self._job_thread.start()
         return {
             "started": plan.title,
             "note": "It is running now. Follow it with get_job_progress. To stop it, call stop.",
         }
+
+    def wait_for_job(self, seconds: float) -> None:
+        if self._job_thread:
+            self._job_thread.join(seconds)
 
     def _continue(self) -> dict[str, Any]:
         try:
