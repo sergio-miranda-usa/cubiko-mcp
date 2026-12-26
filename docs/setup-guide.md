@@ -2,7 +2,7 @@
 
 This guide takes you from a Cubiko and a Raspberry Pi to a machine that homes itself, makes small test moves and engraves small jobs in wood when you ask Claude to. You approve every routine and job.
 
-It describes one working setup as of December 25, 2026. It was done with server versions 0.2.2 and 0.3.0. It has been done on **one machine** (firmware V44.20250807), so go slowly and compare what you see with what is written here.
+It describes one working setup as of December 26, 2026, with server versions 0.2.2 to 0.4.1. It has been done on **one machine** (firmware V44.20250807), so go slowly and compare what you see with what is written here.
 
 **Cutting is new.** We have cut two small jobs in wood. The first came out about 2 mm deep instead of 0.3 mm, and the cause wasn't proven. The second came out shallow, as planned, after we set the height by touching the wood. Start with scrap and shallow cuts.
 
@@ -17,8 +17,11 @@ Follow these for every movement, however small.
 5. **If a move fails, don't just try again.** Note the alarm and what you saw, and find the cause first.
 6. **For cutting, close the hood, wear safety glasses, and keep your hands out until the spindle has stopped.** A job keeps running if the chat, the Mac or the tunnel disconnects. If the Pi or the USB cable fails, the spindle may stay on, so use the emergency stop.
 7. **Treat jobs as experimental**, and don't let Claude work around a prompt or contact the server from a shell command.
+8. **Look under the bed before you home.** Clamp screws that are too long stick out below the bed and drag on the base.
 
-Stop it at once if Z goes down during homing, or if anything reaches its end and keeps pushing.
+**Screws under the bed jammed our machine.** Homing sounded labored from the start and the bed didn't move, but the machine kept pushing until the emergency stop was pressed. It can't sense this. Shorter screws fixed it. Check again each time you move a clamp.
+
+Stop it at once if it sounds labored, if the bed doesn't move when it should, if Z goes down during homing, or if anything reaches its end and keeps pushing.
 
 ## How it fits together
 
@@ -52,6 +55,7 @@ The code is at <https://github.com/sergio-miranda-usa/cubiko-mcp>. The repo is p
 | Claude account | Pro, Max, Ultra, Team, Enterprise or Console. [The free plan doesn't include Claude Code](https://code.claude.com/docs/en/setup) |
 | Claude Code 2.1.246 or later | The server refuses to move the machine for older versions |
 | Digital calipers | Only for the later calibration steps |
+| Height Map Alignment Cable | Only for the Z probe and surface map, on bare metal. Ours didn't come with the machine |
 
 ## Part 1: Set up the Pi
 
@@ -120,7 +124,7 @@ It prints the status, firmware and settings. Compare the firmware with V44.20250
 
 4. Start `claude` and ask: **"What's the status of my Cubiko?"** It should say the machine is idle.
 
-The tunnel must be opened again after the Mac restarts. The `claude mcp add` step is needed only once.
+Open the tunnel before you start Claude Code. If a session was already open, start a new one. The tunnel must be opened again after the Mac restarts. The `claude mcp add` step is needed only once.
 
 ## Part 4: First session at the machine
 
@@ -142,12 +146,15 @@ Ask Claude for these one at a time, in this order. The tool names are there so y
 
 - [ ] The power adapter is in, the Cubiko's **own power switch is on**, and the emergency stop is released
 - [ ] The bit is out and the bed is clear
+- [ ] No clamp screw sticks out under the bed
 - [ ] The hood is closed
 - [ ] You are at the emergency stop, with your hands out
 
 **Step 4.** Z rises to the top first. Then X and Y move together to the front left corner, as you face the machine, and stop. It should end at X0 Y0 Z0 with no alarm. If it was already in that corner, it barely moves.
 
-**Step 5.** Do this straight after homing. Watch for:
+Homing from the Cubiko's own panel doesn't count. The server has to home the machine itself.
+
+**Step 5.** Do this straight after homing. The server asks for it again after each restart. Watch for:
 
 - X: 5 mm to the right, then back
 - Y: 5 mm toward the back, then forward
@@ -177,7 +184,7 @@ The server refuses to cut a file until its air run has finished. It asks for a n
 
 1. Tighten the collet nut firmly, with about 15 mm of the bit showing.
 2. **Draw a pen line on the bit right at the nut.** If the line moves later, the bit has slipped.
-3. Measure the thickness of the wood. Clamp it so that it can't slide, rock or lift, with the clamps low and well away from the job.
+3. Measure the thickness of the wood. Clamp it so that it can't slide, rock or lift, with the clamps low and well away from the job. **Then look from below:** no clamp screw may stick out under the bed.
 
 ### 3. Set the height by touching the wood
 
@@ -194,7 +201,7 @@ This is the way that worked for us. It uses the machine's own panel, the clamped
 9. Raise Z by 5 mm and take the paper out.
 10. Close the hood and ask Claude to home again. The server needs that after the panel has moved the machine. Homing keeps the height you set.
 
-**The height is lost when the Cubiko is switched off or reset, and after a stop during a job.** It is also wrong once you change or move the bit or the wood. Set it again each time.
+**The height is lost when the Cubiko is switched off or reset, and after a stop during a job.** It is also wrong once you change or move the bit or the wood. Set it again each time. If you have ever used the Z probe, the server won't notice that it is lost (see Part 6).
 
 **Don't rely on the panel's own Probe** (Prepare > Probe) for cutting. It worked for us at first, but we used it for the cut that came out too deep, and a later try ended in an alarm without the machine seeing any contact. We haven't found out why. The maker recommends a [Z-probe offset calibration](https://docs.sainsmart.com/article/rq5p035gyo-z-probe-offset-calibration-guide) for a new machine. We haven't done it yet.
 
@@ -209,6 +216,26 @@ This is the way that worked for us. It uses the machine's own panel, the clamped
 
 **Another job on the same wood.** Taking the bit out for its air run loses the height you set. We once left the bit in, because its tip stayed about 20 mm above the wood. The prompt still tells you to take it out, so only do this if you have measured the gap. An air run goes down as far as the job's highest and lowest points are apart, but never below Z-15.
 
+## Part 6: Probe bare metal
+
+The Z probe finds the top of bare metal by touching it with the bit. It doesn't work on wood. It needs version 0.4.1 or later and the Cubiko's Height Map Alignment Cable. The cable's clip and fork are the two ends of one circuit, so the machine sees a contact when the bit touches the metal.
+
+1. Clamp the metal, such as a copper-clad board, and check under the bed for screws. Fit the bit. Keep the clip off the bit and the cable clear of everything that moves.
+2. With the hood closed, ask Claude to home the machine and do the movement test. This is the exception to taking the bit out, so first check that the tip is well above the board and clamps everywhere it will pass. The test lowers Z by 5 mm.
+3. Ask Claude to move over a clear spot on the board (`plan_move`), with Z at the top.
+4. Measure the gap from the tip to the metal. The probe goes down at most 38 mm. Ours was about 37 mm.
+5. Put the fork on the bare metal and the clip on the bit. Check that the cable can't catch on anything.
+6. Ask Claude to check the clip (`check_probe_clip`). While it watches, touch a metal tool, such as a wrench, to both the bit and the metal, then take it away. Nothing moves. The check counts for 10 minutes.
+7. Take the tool and your hands out, close the hood and stand at the emergency stop. Ask for the probe (`plan_z_probe`) with a plate thickness of 0 and a depth just past the gap you measured. **If the clip comes off, the bit pushes into the metal until you press the emergency stop.**
+8. The bit touches twice and goes back to the top. Claude reports both touches. Ours were 0.002 mm apart.
+9. **Take the clip off the bit** before homing again and before the spindle runs.
+
+**This height stays stored when the Cubiko is switched off**, unlike one set from the panel. It is wrong for any other bit or material, so set a new one each time either changes.
+
+**It can also come back.** A height set from the panel sits on top of the stored one. When the panel's height is lost, for example at a power-off or a stop, the machine falls back to the old probed height. The server then doesn't say that no height is set, and a cut could go far too deep. Compare the gap with `get_offsets` before every cut (Part 5, step 4).
+
+Two probes of the same board on one day differed by 0.43 mm. The long clamp screws may have been lifting the bed the first time, but that isn't proven.
+
 ## Everyday use
 
 **Starting a session**
@@ -217,13 +244,15 @@ This is the way that worked for us. It uses the machine's own panel, the clamped
 2. Open the tunnel if the Mac has restarted (Part 3, step 2).
 3. Ask Claude to test the connection and home the machine, after the safety checks above.
 
-**When you have to home again.** The server stops trusting the position after about 30 minutes without use, and after an alarm, a restart, or a stop during homing. It will refuse to move until you home.
+**When you have to home again.** The server stops trusting the position after about 30 minutes without use, and after an alarm, a restart, or a stop during homing. It will refuse to move until you home. Homing from the panel doesn't count.
 
-**Updating the server.** While the Cubiko is idle, run the install command from Part 2 again, and press Enter if it asks about a running job. Then **start a new Claude Code session**, or it won't see new tools. The server has restarted, so repeat the connection test, approval test and homing.
+**Updating the server.** While the Cubiko is idle, run the install command from Part 2 again, and press Enter if it asks about a running job. Then **start a new Claude Code session**, or it won't see new tools. The server has restarted, so repeat the connection test, approval test, homing and movement test. The update keeps your token and your screen setting.
+
+**Never update or restart the Pi during a job.** Versions 0.3.0 and 0.3.1 leave the job running when the server stops. Version 0.4.0 and later are meant to stop it, but that has only been tested on the simulator.
 
 **Chatting from a Claude project instead of Terminal.** This works too, but the project chat runs in the cloud and can't reach the Pi itself. It hands the work to a Claude Code session on your Mac. The Mac must be awake with the Claude app open and the tunnel up. Start a new session on the Mac after each server update. Set up Part 3 first, and make sure the approval test prompt appears there too.
 
-**Seeing what it does on the Pi's screen.** The server runs without a screen unless you ask for one. If your Pi has a desktop, run the install command from Part 2 with `sudo bash -s -- --ui` in place of `sudo bash`. Then open **Cubiko monitor** in the desktop menu, under Accessories. It shows the status, Claude's requests, and the commands and replies. It is for looking only and can't stop the machine. This is new in version 0.4.0.
+**Seeing what it does on the Pi's screen.** The server runs without a screen unless you ask for one. If your Pi has a desktop, run the install command from Part 2 with `sudo bash -s -- --ui` in place of `sudo bash`. Then open `http://127.0.0.1:8766/` in the Pi's browser. The desktop menu should also have **Cubiko monitor** under Accessories, but we didn't find it on our Pi. The screen shows the status, Claude's requests, and the commands and replies. It is for looking only and can't stop the machine. This needs version 0.4.0 or later.
 
 **Looking back.** From version 0.4.0, the server logs every request, command and reply. Read the log with `ssh -t PI_USER@PI_HOST.local sudo cubiko-log`, and add `--verify` to check that nobody changed it. The README explains [what it holds](https://github.com/sergio-miranda-usa/cubiko-mcp#the-audit-log).
 
@@ -251,20 +280,23 @@ We have replaced our token once.
 | The panel's Probe goes to the bottom without pressing the button | The bit is too short. At least 15 mm must show |
 | A cut is much deeper than planned | Stop cutting. Check the pen line on the bit, the gap at the top before and after homing, and whether the wood can lift. The server can't notice any of these |
 | "The Z work zero is not set" | The height was lost, for example because the Cubiko was switched off. Set it again (Part 5) |
+| Homing sounds labored, or the bed doesn't move | **Press the emergency stop.** It ended in alarm 6 for us. A clamp screw may stick out under the bed and drag on the base. Look from below, fit shorter screws, then home again |
+| "Run check_probe_clip first" | The clip check is older than 10 minutes, or never saw the circuit both closed and open. Repeat it (Part 6) |
+| The Z probe ends with error 31 | Version 0.4.0 can't save the height it found. Update the server and probe again |
 | Homing fails, but the axis did move | A limit switch may not be working. Ask Claude to run `check_limit_switches`, and press each switch by hand when asked |
 | A connection test reports a fault | The USB line garbled a reply. Push both plugs in, remove any hub, move the cable away from the power cord, or try a short shielded cable. Test until several runs in a row are clean |
 | "The machine must be homed first", or "moved, restarted or sat unused" | Normal after a break. Do the safety checks and home again |
-| Claude can't reach the Cubiko tools | Usually the tunnel. Open it again (Part 3, step 2), then start a new Claude Code session |
-| The tunnel command says the port is in use | It is probably already open. Try asking Claude for the status |
+| Claude can't reach the Cubiko tools | Usually the tunnel. Open it again (Part 3, step 2), then start a new Claude Code session. A session that started before the tunnel doesn't find it later |
+| The tunnel command says the port is in use | It is probably already open. Try asking Claude for the status. If that fails, close the old tunnel with `pkill -f 8765:127.0.0.1:8765` and open it again |
 | New tools are missing after an update | Start a new Claude Code session |
 | "This client is not known to show the user an approval prompt" | Update Claude Code, and use Claude Code, not another app |
 | Connection refused when you SSH to the Pi | SSH is off. On the Pi, run `sudo raspi-config nonint do_ssh 0` |
-| The Mac can't find `PI_HOST.local` | Run `hostname -I` on the Pi and use the first number instead |
+| The Mac can't find `PI_HOST.local` | This can happen after the Pi restarts. Run `hostname -I` on the Pi and use the first address in place of `PI_HOST.local`, also for the tunnel |
 | The Pi 5 won't start or is unreliable | Try another power supply first |
 
 Server logs are on the Pi: `sudo journalctl -u cubiko-mcp -n 50`.
 
-**About USB faults:** we saw one garbled reply in a 600-question test on the first day. Twice, a command was rejected with error 2 right after connecting. That is probably a stray character at the start, but it isn't proven. Version 0.3.1 and later check for it separately, which hasn't run on the real machine yet. A fault later in a session means a bad connection: don't cut until several tests in a row are clean. GRBL's USB link has no error checking. During a job, the server sends an unclear line again and stops the machine if it leaves its path.
+**About USB faults:** we saw one garbled reply in a 600-question test on the first day. Twice, a command was rejected with error 2 right after connecting. That is probably a stray character at the start, but it isn't proven. Version 0.3.1 and later check for it separately, and seven tests in a row on 0.4.0 and 0.4.1 had no faults. A fault later in a session means a bad connection: don't cut until several tests in a row are clean. GRBL's USB link has no error checking. During a job, the server sends an unclear line again and stops the machine if it leaves its path.
 
 ## What works and what doesn't yet
 
@@ -272,31 +304,33 @@ Server logs are on the Pi: `sudo journalctl -u cubiko-mcp -n 50`.
 | --- | --- |
 | Reading status and settings, backing up settings | Works on the real machine |
 | Approval prompts | Work, through a Claude project and a Mac session |
-| Homing | Works on the real machine, many times |
+| Homing | Works on the real machine, many times. It can't sense a jammed bed |
 | 5 mm test on X, Y and Z | Works on the real machine, judged by eye |
 | Soft limits | Can be turned on and off. Leave them off if you use the panel's Probe. Not tested with an out-of-range move |
 | The panel's own Probe | Unreliable for us. Worked with soft limits off and at least 15 mm of bit showing, then ended in an alarm |
 | Setting the height by touching the wood | Works, and gave the better cut |
 | Distance and backlash checks | Built, simulator only. Need calipers |
-| Z probe and surface map | The Z probe found a copper board with the Height Map Alignment Cable. Saving the zero is fixed in 0.4.1, simulator only. The surface map is simulator only |
+| Clip check and Z probe | Work on the real machine from 0.4.1, on a copper board with the Height Map Alignment Cable |
+| Surface map | Built, simulator only |
 | Steps per mm correction, undoing a setting | Built, simulator only |
 | Air run | Works on the real machine |
-| Sending jobs, running the spindle, cutting | Two small jobs cut in wood with 0.3.0. One came out too deep, cause not proven |
-| Audit log, screen on the Pi | New in 0.4.0. The screen works on a real Pi |
+| Sending jobs, running the spindle, cutting | Two small jobs cut in wood with 0.3.0. One came out too deep, cause not proven. The other came out as planned, and the bit didn't slip |
+| Screen on the Pi | Works on a real Pi 5 at its address. We didn't find it in the desktop menu |
+| Audit log | Built. Nobody has read it with `cubiko-log` on a real Pi yet |
+| Stopping a job when the server stops | Built in 0.4.0, simulator only |
 | Large files, more than one tool, pausing from chat | Not built |
 | Reopening the tunnel after a Mac restart | Not automated |
 
 ## What to do next
 
-These are the remaining calibration steps, in the recommended order. Only the touch of the Z probe has been run on a real machine, so treat each as a first try.
+These are the remaining calibration steps, in the recommended order. None has been run on a real machine, so treat each as a first try.
 
 1. **X and Y distance:** 100 mm on X and 80 mm on Y, with calipers (`plan_distance_check`). A ruler isn't accurate enough.
 2. **X and Y backlash**, with calipers (`plan_backlash_check`).
 3. **Z distance (25 mm) and backlash**, with calipers.
-4. **Z probe:** run `check_probe_clip`, then `plan_z_probe`. Use version 0.4.1 or later, because 0.4.0 finds the surface but can't save the zero. This needs the Cubiko's Height Map Alignment Cable. Use a bit, the cable and bare metal, such as the copper-clad board that comes with the machine.
-5. **Surface map** of the same board (`plan_surface_map`).
+4. **Surface map** of a bare metal board (`plan_surface_map`), right after probing it (Part 6). The cable moves with the machine, so check that it has room over the whole area.
 
-Keep the bit out for steps 1 to 3. Steps 4 and 5 are the only ones that need it in. Take your hands and calipers out and close the hood before you approve each reading, because the machine moves right after. We don't know yet whether opening the hood blocks movement, so never rely on it to.
+Keep the bit out for steps 1 to 3. Only step 4 needs it in. Take your hands and calipers out and close the hood before you approve each reading, because the machine moves right after. We don't know yet whether opening the hood blocks movement, so never rely on it to.
 
 ## References
 

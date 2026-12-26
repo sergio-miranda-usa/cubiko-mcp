@@ -4,7 +4,7 @@ An MCP server that lets Claude read and calibrate a Genmitsu Cubiko CNC router, 
 
 It never passes on G-code as it was written. A job is checked, turned into plain straight lines, and refused if it contains anything the server does not know. Everything it can write to the machine is listed in `Query`, `COMMANDS` and `STOP_BYTES` in [`machine.py`](src/cubiko_mcp/machine.py).
 
-**Status:** reading, homing and the 5 mm movement test work on a real Cubiko (firmware V44.20250807). Probing found a real copper board with the Height Map Alignment Cable, but 0.4.0 could not save the zero. That is fixed in 0.4.1, on the simulator so far. The caliper checks, surface map and steps per mm changes have only been tested on a simulator so far. **Jobs are new.** Two small ones have been cut on a real machine. The first came out about 2 mm deep instead of 0.3, although the controller reported the right height, and the cause was not proven. The second, after setting Z zero by touching the wood, came out shallow as planned.
+**Status:** reading, homing and the 5 mm movement test work on a real Cubiko (firmware V44.20250807). So does the Z probe, from version 0.4.1, on a bare copper board with the Cubiko's Height Map Alignment Cable. The caliper checks, surface map and steps per mm changes have only been tested on a simulator so far. **Jobs are new.** Two small ones have been cut on a real machine. The first came out about 2 mm deep instead of 0.3, although the controller reported the right height, and the cause was not proven. The second, after setting Z zero by touching the wood, came out shallow as planned.
 
 New here? The [setup guide](docs/setup-guide.md) goes from an empty Raspberry Pi to a first cut, step by step.
 
@@ -15,7 +15,8 @@ New here? The [setup guide](docs/setup-guide.md) goes from an empty Raspberry Pi
 - Nothing moves until the USB line test has passed, the approval test has run, and the machine has been homed since it was last connected or reset.
 - Moves stay inside the smaller of the machine's own travel and SainSmart's 145 x 110 x 40 mm, at up to 300 mm/min (100 for Z). Homing uses the machine's own speeds.
 - The USB link has no error checking of its own, so the server tests it before each routine, asks for every answer twice, and stops a move that leaves its path or goes too fast. A garbled move can still go a few millimetres off before it stops.
-- The reported position is checked during and after each move. A wrong position, a lost connection, an alarm or a restart ends the routine. The machine has no position sensors, so it cannot tell when a motor skipped steps. Watch it.
+- The reported position is checked during and after each move. A wrong position, a lost connection, an alarm or a restart ends the routine. The machine has no position sensors, so it cannot tell when a motor skipped steps or the bed is stuck. Watch and listen.
+- **Look under the bed before homing.** Clamp screws that are too long stick out below it and drag on the base. Ours jammed the bed, and homing kept pushing until the emergency stop was pressed.
 
 The approval prompt is Claude Code's own, which it shows on every call, in every permission mode, [also over Remote Control](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool). Other clients are refused, but by name only. Any program that has the access token could claim to be Claude Code, so keep the token private, and don't approve shell commands that contact this server directly.
 
@@ -40,13 +41,23 @@ The calibration routines are homing, a 5 mm movement test, moving over a point, 
 
 ## First calibration session
 
-Check that the power adapter is plugged in, the power switch is on and the emergency stop is released. The controller also runs from USB alone, and then counts moves while the motors stand still. Clear the bed, take the tool out, close the enclosure and stand by the emergency stop. Then ask Claude to:
+Check that the power adapter is plugged in, the power switch is on and the emergency stop is released. The controller also runs from USB alone, and then counts moves while the motors stand still. Clear the bed, check that no clamp screw sticks out under it, take the tool out, close the enclosure and stand by the emergency stop. Then ask Claude to:
 
 1. Test the connection and back up the settings.
 2. Run the approval test. It sends nothing to the machine. **If no prompt appears, stop there.**
 3. Home the machine.
 4. Run the movement test, and watch that each axis moves about 5 mm the right way.
 5. Check the distance of X, Y and Z with a caliper.
+
+Homing from the Cubiko's own panel doesn't count. The server has to home the machine itself.
+
+## Z probe
+
+`plan_z_probe` finds the top of bare metal and saves it as the Z work zero. It needs the Cubiko's Height Map Alignment Cable, whose clip and fork are the two ends of one circuit. The [setup guide](docs/setup-guide.md#part-6-probe-bare-metal) has the steps. On the real machine, the two touches came out at Z-37.061 and Z-37.063.
+
+- If the clip comes off, the bit pushes into the metal until you stop it. Take the clip off the bit before homing and before the spindle runs.
+- The probe goes down at most 38 mm.
+- The zero stays stored after the Cubiko is switched off. Probe again after changing the bit or the material. **If you later set a height from the panel and lose it, the machine falls back to this old zero, and the server can't tell.** Compare the gap from the bit to the material with `get_offsets` before every cut.
 
 ## Soft limits and the panel's own Probe
 
@@ -72,7 +83,6 @@ How it runs:
 - Travel is at most 1000 mm/min, and 300 for Z. Before cutting, the full USB test has to pass, and the spindle has to report its speed.
 - Every line names a complete position, so a line that was garbled can be sent again safely. If the machine leaves the path by more than 0.1 mm, goes too fast, changes its spindle speed or stops reporting, it is stopped. At 1000 mm/min it can still travel a few millimetres before that takes effect.
 - **A job goes on if the chat, the Mac or the tunnel disconnects.** If the Pi itself loses power or the USB cable comes out, the Cubiko finishes the few lines it has and may be left standing still **with the spindle on**. Use the emergency stop.
-- A Z zero from `plan_z_probe` stays stored after the Cubiko is switched off. Probe again after changing the bit or the material.
 - After a stop, set the Z zero again and home before the next job.
 
 ## Install on the Pi
@@ -140,7 +150,7 @@ The server runs without a screen by default. If your Pi has a desktop, you can a
 curl -fsSL https://raw.githubusercontent.com/sergio-miranda-usa/cubiko-mcp/main/install.sh | sudo bash -s -- --ui
 ```
 
-Then open **Cubiko monitor** in the desktop menu under Accessories, or `http://127.0.0.1:8766/` in the Pi's browser. It shows the machine's status and position, the running job, the requests from Claude, and the lines sent to the Cubiko with its answers. Later updates keep your choice. `--headless` in place of `--ui` turns it off again.
+Then open `http://127.0.0.1:8766/` in the Pi's browser. The installer also adds **Cubiko monitor** to the desktop menu, which should be under Accessories, though we didn't find it on our Pi. The screen shows the machine's status and position, the running job, the requests from Claude, and the lines sent to the Cubiko with its answers. Later updates keep your choice. `--headless` in place of `--ui` turns it off again.
 
 ![The screen during an air run on the simulator](docs/monitor.png)
 
@@ -185,13 +195,13 @@ If the log can't be written, for example because the disk is full, the server re
 
 ## Update
 
-While the machine is idle and no job is running, run this on the Pi. Restarting the server stops a running job.
+While the machine is idle and no job is running, run this on the Pi. From version 0.4.0, restarting the server is meant to stop a running job, which has only been tested on the simulator. **Versions 0.3.0 and 0.3.1 leave the job running.**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/sergio-miranda-usa/cubiko-mcp/main/install.sh | sudo bash
 ```
 
-Then restart Claude Code, so that it sees new tools.
+Then start a new Claude Code session, so that it sees new tools, and run the connection test, approval test, homing and movement test again.
 
 ## Develop without a machine
 
