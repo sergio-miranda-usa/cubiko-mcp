@@ -101,8 +101,7 @@ class JobPlanner:
         zero = self._machine.work_zero()
         # Tied to the file and to its place on the bed.
         key = f"{hashlib.sha256(text.encode()).hexdigest()} {zero['X']:.3f} {zero['Y']:.3f}"
-        if not air:
-            self._check_cut(name, program, zero, thickness, key)
+        source = "" if air else self._check_cut(name, program, zero, thickness, key)
         try:
             lines = place(program, zero, start, self._machine.envelope, air=air)
         except GcodeError as error:
@@ -136,7 +135,7 @@ class JobPlanner:
             lowest = -extent["Z"][0]
             warnings = [
                 f"THIS CUTS. The deepest cut is {lowest:g} mm into the material, which you measured as {thickness:g} mm thick.",
-                "Is the Z zero from this bit, on this material, since the bit was last changed? If not, say no.",
+                f"The Z zero was set {source}. Was that with this bit, on this material? If not, say no.",
                 "Is the material clamped down, and are the clamps outside the area above? Take the probe clip off the bit.",
                 "Close the hood, wear eye protection, and stay next to the emergency stop until the spindle has stopped.",
             ]
@@ -151,7 +150,8 @@ class JobPlanner:
         details = {"key": key, "air": air, "zero": zero, "name": name}
         return Plan("job", f"{'Air run' if air else 'Cut'}: {name}", tuple(steps), tuple(warnings), start, seconds, details)
 
-    def _check_cut(self, name: str, program: Program, zero: dict[str, float], thickness: float, key: str) -> None:
+    def _check_cut(self, name: str, program: Program, zero: dict[str, float], thickness: float, key: str) -> str:
+        """Refuse a cut that is not safe to run. Returns how the Z zero was set."""
         if program.not_for_cutting:
             raise MachineError(f"{name} is not safe to cut: " + "; ".join(program.not_for_cutting[:5]) + ".")
         if program.top_speed == 0:
@@ -168,13 +168,13 @@ class JobPlanner:
             raise MachineError(f"{name} goes {-lowest:g} mm deep, but the material is only {thickness:g} mm thick.")
         if highest <= 0:
             raise MachineError(f"{name} never lifts above the material.")
-        if zero["Z"] == 0:
-            raise MachineError("The Z work zero is not set. Probe with this bit and material first.")
+        source = self._machine.z_zero_source()
         if key not in self._runner.air_runs:
             raise MachineError(
                 "Do an air run of this job first. It is needed once for each file and place on the bed, "
                 "and again after the server restarts."
             )
+        return source
 
 
 def progress(job: dict[str, Any] | None) -> dict[str, Any]:

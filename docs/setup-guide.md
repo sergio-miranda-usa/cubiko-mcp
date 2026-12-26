@@ -201,7 +201,7 @@ This is the way that worked for us. It uses the machine's own panel, the clamped
 9. Raise Z by 5 mm and take the paper out.
 10. Close the hood and ask Claude to home again. The server needs that after the panel has moved the machine. Homing keeps the height you set.
 
-**The height is lost when the Cubiko is switched off or reset, and after a stop during a job.** It is also wrong once you change or move the bit or the wood. Set it again each time. If you have ever used the Z probe, the server won't notice that it is lost (see Part 6).
+**The height is lost when the Cubiko is switched off or reset, and after a stop during a job.** It is also wrong once you change or move the bit or the wood. Set it again each time. If an older height from the Z probe is still stored, the server refuses to cut with it (see Part 6).
 
 **Don't rely on the panel's own Probe** (Prepare > Probe) for cutting. It worked for us at first, but we used it for the cut that came out too deep, and a later try ended in an alarm without the machine seeing any contact. We haven't found out why. The maker recommends a [Z-probe offset calibration](https://docs.sainsmart.com/article/rq5p035gyo-z-probe-offset-calibration-guide) for a new machine. We haven't done it yet.
 
@@ -232,7 +232,9 @@ The Z probe finds the top of bare metal by touching it with the bit. It doesn't 
 
 **This height stays stored when the Cubiko is switched off**, unlike one set from the panel. It is wrong for any other bit or material, so set a new one each time either changes.
 
-**It can also come back.** A height set from the panel sits on top of the stored one. When the panel's height is lost, for example at a power-off or a stop, the machine falls back to the old probed height. The server then doesn't say that no height is set, and a cut could go far too deep. Compare the gap with `get_offsets` before every cut (Part 5, step 4).
+**It can also come back.** A height set from the panel sits on top of the stored one. When the panel's height is lost, for example at a power-off or a stop, the machine falls back to the old probed height, and a cut could go far too deep. From version 0.4.2, the server refuses such a cut and tells you to set the height again. Earlier versions don't notice. Either way, compare the gap with `get_offsets` before every cut (Part 5, step 4).
+
+For the same reason, a probed height only counts until the server restarts, the machine is stopped or restarted, the panel moves it, or it sits unused for about 30 minutes. After that, probe again. Homing right after the probe keeps it.
 
 Two probes of the same board on one day differed by 0.43 mm. The long clamp screws may have been lifting the bed the first time, but that isn't proven.
 
@@ -280,6 +282,7 @@ We have replaced our token once.
 | The panel's Probe goes to the bottom without pressing the button | The bit is too short. At least 15 mm must show |
 | A cut is much deeper than planned | Stop cutting. Check the pen line on the bit, the gap at the top before and after homing, and whether the wood can lift. The server can't notice any of these |
 | "The Z work zero is not set" | The height was lost, for example because the Cubiko was switched off. Set it again (Part 5) |
+| "The height stored in the Cubiko is an old one" | The server can't tell that the height belongs to this bit and material. Touch the material from the panel again (Part 5) or probe again (Part 6), then home and plan the cut again |
 | Homing sounds labored, or the bed doesn't move | **Press the emergency stop.** It ended in alarm 6 for us. A clamp screw may stick out under the bed and drag on the base. Look from below, fit shorter screws, then home again |
 | "Run check_probe_clip first" | The clip check is older than 10 minutes, or never saw the circuit both closed and open. Repeat it (Part 6) |
 | The Z probe ends with error 31 | Version 0.4.0 can't save the height it found. Update the server and probe again |
@@ -312,6 +315,7 @@ Server logs are on the Pi: `sudo journalctl -u cubiko-mcp -n 50`.
 | Distance and backlash checks | Built, simulator only. Need calipers |
 | Clip check and Z probe | Work on the real machine from 0.4.1, on a copper board with the Height Map Alignment Cable |
 | Surface map | Built, simulator only |
+| Refusing a cut with an old height | New in 0.4.2, simulator only |
 | Steps per mm correction, undoing a setting | Built, simulator only |
 | Air run | Works on the real machine |
 | Sending jobs, running the spindle, cutting | Two small jobs cut in wood with 0.3.0. One came out too deep, cause not proven. The other came out as planned, and the bit didn't slip |

@@ -57,7 +57,7 @@ Homing from the Cubiko's own panel doesn't count. The server has to home the mac
 
 - If the clip comes off, the bit pushes into the metal until you stop it. Take the clip off the bit before homing and before the spindle runs.
 - The probe goes down at most 38 mm.
-- The zero stays stored after the Cubiko is switched off. Probe again after changing the bit or the material. **If you later set a height from the panel and lose it, the machine falls back to this old zero, and the server can't tell.** Compare the gap from the bit to the material with `get_offsets` before every cut.
+- The zero stays stored after the Cubiko is switched off. Probe again after changing the bit or the material. If you later set a height from the panel and lose it, the machine falls back to this old zero. **From version 0.4.2, a cut is refused unless the height was set from the panel, or probed since the server started and not in doubt since,** for example after a stop, a restart or a long break. Still compare the gap from the bit to the material with `get_offsets` before every cut.
 
 ## Soft limits and the panel's own Probe
 

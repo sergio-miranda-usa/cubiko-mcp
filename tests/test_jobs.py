@@ -5,6 +5,7 @@ import pytest
 
 from cubiko_mcp.jobs import JobPlanner, JobStore
 from cubiko_mcp.machine import MachineError
+from test_routines import probe_ready, start
 
 SQUARE = """G21 G90
 G0 Z5
@@ -106,6 +107,58 @@ def test_cuts_that_are_refused(ready, jobs, machine, simulator, tmp_path):
         ready.air_run("square.nc")
 
 
+def probe(homed, machine, runner, simulator):
+    """Find bare metal at Z-20 with the clip, as the user would."""
+    simulator.panel_zero = {"X": 0.0, "Y": 0.0, "Z": 0.0}
+    probe_ready(machine, simulator)
+    start(runner, homed.probe(0, 25))
+    assert simulator.work_z == -20.0
+
+
+def test_a_probed_height_can_be_used_until_it_is_in_doubt(jobs, homed, machine, runner, simulator):
+    probe(homed, machine, runner, simulator)
+    simulator.surface = None  # the clip is off
+    start(runner, homed.home())  # homing again keeps it
+    launch(runner, jobs.air_run("square.nc"))
+    assert finish(runner)["state"] == "finished", runner.job
+    plan = jobs.cut("square.nc", 10)
+    assert "set by the Z probe" in str(plan.shown())
+    launch(runner, plan)
+    assert finish(runner)["state"] == "finished", runner.job
+    assert min(z for _, _, z in simulator.path) == pytest.approx(-20.5)
+    jobs.cut("square.nc", 10)  # and another on the same piece
+
+    simulator.speed = 20
+    launch(runner, jobs.cut("square.nc", 10))
+    wait_for(lambda: simulator.position["Z"] < -20.4)
+    machine.stop()
+    assert finish(runner)["state"] == "stopped"
+    machine.test_link(rounds=6)
+    start(runner, homed.home())
+    start(runner, homed.test_movement())
+    with pytest.raises(MachineError, match="old one"):
+        jobs.cut("square.nc", 10)
+
+
+def test_an_old_probed_height_is_refused_when_the_panel_height_is_lost(ready, simulator):
+    simulator.panel_zero["Z"], simulator.work_z = 7.0, -37.0  # wood touched from the panel, over an old probe
+    assert "from the Cubiko's panel" in str(ready.cut("square.nc", 10).shown())
+    simulator.panel_zero["Z"] = 0.0
+    with pytest.raises(MachineError, match="Z-37.*old one.*Set the height again.*panel.*plan_z_probe"):
+        ready.cut("square.nc", 10)
+
+
+def test_a_panel_height_replaces_the_probed_one(jobs, homed, machine, runner, simulator):
+    probe(homed, machine, runner, simulator)
+    launch(runner, jobs.air_run("square.nc"))
+    assert finish(runner)["state"] == "finished", runner.job
+    simulator.panel_zero["Z"] = 5.0
+    jobs.cut("square.nc", 10)
+    simulator.panel_zero["Z"] = 0.0
+    with pytest.raises(MachineError, match="old one"):
+        jobs.cut("square.nc", 10)
+
+
 def test_a_zero_changed_after_approval_is_refused(ready, runner, simulator):
     plan = ready.cut("square.nc", 10)
     simulator.panel_zero = {"X": 20.0, "Y": 5.0, "Z": -32.0}
@@ -146,7 +199,7 @@ def test_stop_during_a_cut(ready, runner, machine, simulator):
     machine.stop()
     assert finish(runner)["state"] == "stopped"
     assert ended_safely(simulator)
-    with pytest.raises(MachineError, match="homed first"):
+    with pytest.raises(MachineError, match="homed first|state Alarm"):
         ready.cut("square.nc", 10)
 
 

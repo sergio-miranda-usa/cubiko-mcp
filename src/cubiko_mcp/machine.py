@@ -83,6 +83,7 @@ class _Session:
     link_tested: bool = False
     motion_tested: bool = False
     probe_checked_at: float | None = None
+    probed_zero: float | None = None  # the Z zero that set_z_zero stored, while it can be trusted
 
 
 class Machine:
@@ -304,6 +305,10 @@ class Machine:
             if self._status()["state"] == "Alarm":
                 self._write_stop(RESET)
                 self._drain(1.0)
+            if self._session.envelope is None:
+                # After an alarm, a restart, a stop or a long break. A height set from the panel may be lost, which
+                # would bring an older probed one back.
+                self._session.probed_zero = None
             self._session.envelope = None
             info = grbl.parse_bracketed(self._idle_query(Query.FIRMWARE))
             settings = {s["setting"]: s["value"] for s in grbl.parse_settings(self._idle_query(Query.SETTINGS))}
@@ -377,6 +382,37 @@ class Machine:
             return {axis: round(value, 3) for axis, value in zero.items()}
 
         return self._locked(read)
+
+    def z_zero_source(self) -> str:
+        """Say how the Z zero was set, and refuse one that is missing or left over.
+
+        The panel stores it as G92, which a reset clears. The probe stores it as G54, which stays for good, so that an
+        old one comes back when the panel's is lost.
+        """
+
+        def check() -> str:
+            offsets = grbl.parse_bracketed(self._idle_query(Query.OFFSETS))
+            stored, panel = (float(offsets[name].split(",")[2]) for name in ("G54", "G92"))
+            again = (
+                "Set the height again for this bit and material: touch the material from the Cubiko's panel and press "
+                "Z0 only, or run check_probe_clip and plan_z_probe on bare metal. Then home the machine and plan the "
+                "cut again."
+            )
+            if panel:
+                self._session.probed_zero = None  # so that the probed one is not used again if this one is lost
+                return "from the Cubiko's panel"
+            if not stored:
+                raise MachineError(f"The Z work zero is not set. {again}")
+            probed = self._session.probed_zero
+            if probed is None or abs(probed - stored) > 0.002:
+                raise MachineError(
+                    f"The height stored in the Cubiko (Z{stored:g}) is an old one, so cutting could go far too deep. It "
+                    "was not probed since the server started, or the machine was stopped, restarted, moved or left "
+                    f"unused after that. A height set from the panel may have been lost. {again}"
+                )
+            return "by the Z probe"
+
+        return self._locked(check)
 
     def run_job(self, lines: tuple[Line, ...], progress: Callable[[int], None]) -> dict[str, float]:
         """Send a job one line at a time and watch it to the end. `progress` gets the number of lines accepted."""
@@ -452,10 +488,12 @@ class Machine:
 
         def run() -> float:
             previous = self._g54_z()
+            self._session.probed_zero = None
             self._run("absolute", "G0G90", timeout=self._timeout)  # G10 is refused while G80 is active
             self._run("zero", f"G10L2P1Z{machine_z:.3f}", timeout=self._timeout)
             if abs(self._g54_z() - machine_z) > 0.002:
                 raise MachineError("The Z work zero did not read back as it was set.")
+            self._session.probed_zero = machine_z
             return previous
 
         return self._locked(run)
