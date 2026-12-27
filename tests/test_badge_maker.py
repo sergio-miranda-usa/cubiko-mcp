@@ -75,3 +75,29 @@ def test_deep_strokes_take_several_passes():
     assert drops and max(drops) <= maker.DEEPEST_PASS + 1e-6
     entries = [b.z for b in moves if b.z < 0]
     assert min(entries) == -0.4
+
+
+TRIAL = ["trial", *SAMPLE[1:]]
+
+
+def test_a_trial_stays_on_its_piece_and_clear_of_the_depth_test(tmp_path):
+    maker.main([*TRIAL, "--width", "76", "--height", "45", "--out", str(tmp_path / "trial")])
+    store = JobStore(tmp_path / "saved")
+    tested = store.save("test.nc", (tmp_path / "trial-test.nc").read_text())["extent_mm"]
+    lettered = store.save("three.nc", (tmp_path / "trial-3.nc").read_text())["extent_mm"]
+    for extent in (tested, lettered):
+        assert 34.5 + 4 <= extent["X"][0] and extent["X"][1] <= 110.5 - 4
+        assert 32.5 + 4 <= extent["Y"][0] and extent["Y"][1] <= 77.5 - 4
+    assert tested["Y"][1] + 1.5 < lettered["Y"][0]
+    assert tested["Z"][0] == -0.4 and lettered["Z"][0] == -0.2
+
+
+def test_a_v_bit_cuts_wider_when_it_goes_deeper():
+    bit = maker.Bit(0.1, 90)
+    assert (bit.width(0.1), bit.width(0.2)) == pytest.approx((0.3, 0.5))
+    assert maker.FLAT.width(0.1) == maker.FLAT.width(0.4) == 0.5
+
+
+def test_a_piece_that_is_too_small_is_refused(tmp_path):
+    with pytest.raises(SystemExit, match="at any depth"):
+        maker.main([*TRIAL, "--height", "20", "--out", str(tmp_path / "trial")])

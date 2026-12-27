@@ -30,10 +30,17 @@ python tools/badge_maker.py depth-test --out out/depth-test
 | `badge.nc` | 0.5 mm flat end mill | The lettering |
 | `badge-cutout.nc` | 1/16" flat end mill | The outline, 0.05 mm deeper than the plastic. Put a board you can cut into under it |
 
+To practice on a flat piece of scrap with a V bit, use `trial` with the size of the piece and the bit's angle. It puts a depth test along the front edge, and writes the lettering once for each depth in the test, so you can pick one after looking at it:
+
+```
+python tools/badge_maker.py trial --width 76 --height 45 --angle 90 --above "ROBOTICS CLUB" \
+    --name "ALEX SAMPLE" --below "MENTOR" --out out/trial
+```
+
 **No badge has been cut yet.** The jobs have only passed the server's job check. The depth (0.2 mm), feeds and speed are starting values to test. Rowmark gives an [engraving depth of 0.005" (0.13 mm)](https://www.rowmark.com/products/ultragrave) for its UltraGrave plastic, which can be bent with heat.
 
 - The sheet has to lie flat, because the server doesn't follow an uneven surface.
-- A flat end mill keeps the strokes equally wide if the depth varies a little. A V bit doesn't.
+- A flat end mill keeps the strokes equally wide if the depth varies a little. A V bit doesn't: at 90 degrees, 0.1 mm deeper is 0.2 mm wider.
 - Set the height again after changing the bit.
 
 ![Badge preview](badge-preview.png)

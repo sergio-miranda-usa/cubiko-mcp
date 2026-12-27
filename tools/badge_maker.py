@@ -4,9 +4,13 @@
     python tools/badge_maker.py badge --above "ROBOTICS CLUB" --above "SPRINGFIELD" \
         --beside 2025 2026 --name "ALEX SAMPLE" --below "MENTOR" --out out/badge
     python tools/badge_maker.py depth-test --out out/depth-test
+    python tools/badge_maker.py trial --width 76 --height 45 --angle 90 --above "ROBOTICS CLUB" \
+        --name "ALEX SAMPLE" --below "MENTOR" --out out/trial
 
 `badge` writes the lettering (.nc), the outline (-cutout.nc) and a preview (.svg).
 The lettering is for a 0.5 mm flat end mill, the outline for a 1/16" one. Set the height again after changing the bit.
+`trial` is for a flat piece of scrap, such as the back of an old badge, and a V bit. It writes a depth test for the
+front edge (-test.nc), and the lettering for the rest of the piece once for each depth (-1.nc to -6.nc).
 Positions count from the machine's front left corner, and Z0 is the top of the plastic.
 The badge lies sideways on the bed, with the top of the text to the left.
 Each job is read back with the server's own parser, and the preview is drawn from what that returns.
@@ -22,7 +26,7 @@ from xml.sax.saxutils import escape
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from cubiko_mcp.gcode import Program, place, read_program  # noqa: E402
+from cubiko_mcp.gcode import Program, place, read_program, run_time  # noqa: E402
 from cubiko_mcp.limits import MANUAL_TRAVEL, Envelope  # noqa: E402
 
 Point = tuple[float, float]
@@ -53,6 +57,24 @@ class BadgeError(ValueError):
 
 class TooLong(BadgeError):
     """A line of text doesn't fit."""
+
+
+@dataclass(frozen=True)
+class Bit:
+    """A flat end mill, or a V bit if it has an angle. The tip is the width at the very end, in mm."""
+
+    tip: float = BIT
+    angle: float = 0.0
+
+    def width(self, depth: float) -> float:
+        """How wide a stroke is at the surface."""
+        return self.tip + 2 * depth * math.tan(math.radians(self.angle / 2))
+
+    def __str__(self) -> str:
+        return f"{self.angle:g} degree V" if self.angle else f"{self.tip:g} mm flat end mill"
+
+
+FLAT = Bit()
 
 
 @dataclass(frozen=True)
@@ -207,36 +229,41 @@ def fit(texts: list[str], height: float, stroke: float, widest: float) -> float:
             height = round(height - 0.1, 1)
 
 
-def lay_out(above: list[str], beside: list[str], name: str, below: list[str], shape: Shape) -> tuple[list[Path_], Point]:
-    """All strokes on an upright badge, from the bottom left corner of its face, and the middle of the emblem."""
+def lay_out(
+    above: list[str], beside: list[str], name: str, below: list[str], shape: Shape,
+    *, thick: float = BIT, top: float = FOLD_ROOM, bottom: float = BOTTOM_ROOM,
+) -> tuple[list[Path_], Point]:  # fmt: skip
+    """All strokes on an upright badge, from the bottom left corner of its face, and the middle of the emblem.
+
+    `thick` is the width of a stroke. `top` and `bottom` are kept free of text.
+    """
     widest = shape.width - 2 * MARGIN
-    strong = BIT + 2 * BOLD
-    small, large, lower = fit(above, SMALL, BIT, widest), fit([name], LARGE, strong, widest), fit(below, LOWER, BIT, widest)
+    strong = thick + 2 * BOLD
+    small, large, lower = fit(above, SMALL, thick, widest), fit([name], LARGE, strong, widest), fit(below, LOWER, thick, widest)
     strokes: list[Path_] = []
 
     def line(text: str, height: float, bottom: float, middle: float = shape.width / 2, room: float = widest) -> None:
         heavy = text is name
-        width, paths = letter(text, height, strong if heavy else BIT, room)
+        width, paths = letter(text, height, strong if heavy else thick, room)
         placed = [[(middle - width / 2 + x, bottom + y) for x, y in path] for path in paths]
         strokes.extend(bold(path) for path in placed) if heavy else strokes.extend(placed)
 
-    top = shape.face - FOLD_ROOM
+    top = shape.face - top
     for index, text in enumerate(above):
         top -= small + (LINE_GAP if index else 0)
         line(text, small, top)
-    bottom = BOTTOM_ROOM
     for text in reversed(below):
         line(text, lower, bottom)
         bottom += lower + LINE_GAP + 0.6
     line(name, large, bottom)
     bottom += large
-    needed = shape.emblem + 2 if shape.emblem else LINE_GAP
+    needed = shape.emblem + 2 if shape.emblem else small + 2 * LINE_GAP if beside else LINE_GAP
     if top - bottom < needed:
         raise BadgeError(f"Only {top - bottom:.1f} mm is left above the name, and {needed:g} is needed. Use fewer lines or a smaller emblem.")
     center = (shape.width / 2, (top + bottom) / 2)
     if beside:
         side = center[0] - shape.emblem / 2 - 2 - MARGIN
-        height = fit(beside, small, BIT, side)
+        height = fit(beside, small, thick, side)
         for text, middle in zip(beside, (MARGIN + side / 2, shape.width - MARGIN - side / 2), strict=True):
             line(text, height, center[1] - height / 2, middle, side)
     return strokes, center
@@ -257,7 +284,7 @@ def from_bed(point: Point, shape: Shape) -> Point:
 
 
 def _begin(title: str, bit: str) -> list[str]:
-    return [f"({title})", f"(Bit: {bit} flat end mill. Z0 is the top of the plastic.)", "G21 G90 G17", "G0 Z5", f"M3 S{RPM}"]
+    return [f"({title})", f"(Bit: {bit}. Z0 is the top of the plastic.)", "G21 G90 G17", "G0 Z5", f"M3 S{RPM}"]
 
 
 def _cut(path: Path_, depth: float) -> list[str]:
@@ -276,7 +303,7 @@ def _end() -> list[str]:
 
 
 def lettering_job(strokes: list[Path_], shape: Shape, depth: float) -> str:
-    lines = _begin(f"Badge lettering, {depth:g} mm deep", "0.5 mm")
+    lines = _begin(f"Badge lettering, {depth:g} mm deep", str(FLAT))
     for path in strokes:
         lines += _cut([to_bed(point, shape) for point in path], depth)
     return "\n".join(lines + _end())
@@ -296,7 +323,7 @@ def cutout_job(shape: Shape, thickness: float, step: float = 0.35) -> str:
     depth = thickness + 0.05
     passes = math.ceil(depth / step)
     path = [to_bed(point, shape) for point in outline(shape, OUTLINE_BIT / 2)]
-    lines = _begin(f"Badge outline, {depth:g} mm deep in {passes} passes", "1/16 inch") + [f"G0 X{path[0][0]:.2f} Y{path[0][1]:.2f}", "G0 Z1"]
+    lines = _begin(f"Badge outline, {depth:g} mm deep in {passes} passes", "1/16 inch flat end mill") + [f"G0 X{path[0][0]:.2f} Y{path[0][1]:.2f}", "G0 Z1"]
     for index in range(1, passes + 1):
         lines.append(f"G1 Z{-depth * index / passes:.3f} F{PLUNGE}")
         lines += [f"G1 X{x:.2f} Y{y:.2f}" + (f" F{OUTLINE_FEED}" if n == 0 else "") for n, (x, y) in enumerate(path[1:])]
@@ -308,7 +335,7 @@ TEST_DEPTHS = (0.10, 0.15, 0.20, 0.25, 0.30, 0.40)
 
 def depth_test_job() -> str:
     """Six numbered rows in the middle of the bed, 1 at the top. The numbers are cut at the last depth."""
-    lines = _begin("Depth test: " + ", ".join(f"{n} is {d:.2f}" for n, d in enumerate(TEST_DEPTHS, 1)), "0.5 mm")
+    lines = _begin("Depth test: " + ", ".join(f"{n} is {d:.2f}" for n, d in enumerate(TEST_DEPTHS, 1)), str(FLAT))
     left, top, tall = BED["X"] - 25, BED["Y"] + 20, 3.4
     for index, depth in enumerate(TEST_DEPTHS):
         bottom = top - 7 * index - tall
@@ -316,6 +343,37 @@ def depth_test_job() -> str:
             for path in letter(text, tall, BIT, 50)[1]:
                 lines += _cut([(left + x + px, bottom + py) for px, py in path], at)
         lines += _cut([(left + 32, bottom + tall / 2), (left + 50, bottom + tall / 2)], depth)
+    return "\n".join(lines + _end())
+
+
+def on_piece(point: Point, shape: Shape) -> Point:
+    """From a flat piece, which lies upright in the middle of the travel, to the bed."""
+    return BED["X"] - shape.width / 2 + point[0], BED["Y"] - shape.face / 2 + point[1]
+
+
+TRIAL_MARGIN = 4.0
+TRIAL_STRIP = 6.0  # height of the depth test along the front edge
+
+
+def trial_test_job(shape: Shape, bit: Bit) -> str:
+    """A number and a line at each depth, side by side, 1 on the left. The numbers are cut at their own depth."""
+    lines = _begin("Depth test: " + ", ".join(f"{n} is {d:.2f}" for n, d in enumerate(TEST_DEPTHS, 1)), str(bit))
+    cell = (shape.width - 2 * TRIAL_MARGIN) / len(TEST_DEPTHS)
+    tall = 3.6
+    for index, depth in enumerate(TEST_DEPTHS):
+        left = TRIAL_MARGIN + cell * index
+        _, paths = letter(f"{index + 1}E", tall, bit.width(depth), cell)
+        paths = [[(x, y + TRIAL_STRIP - tall) for x, y in path] for path in paths]
+        paths.append([(bit.width(depth) / 2, 0.5), (cell - 3, 0.5)])
+        for path in paths:
+            lines += _cut([on_piece((left + x, TRIAL_MARGIN + y), shape) for x, y in path], depth)
+    return "\n".join(lines + _end())
+
+
+def trial_job(strokes: list[Path_], shape: Shape, bit: Bit, depth: float) -> str:
+    lines = _begin(f"Trial lettering, {depth:g} mm deep", str(bit))
+    for path in strokes:
+        lines += _cut([on_piece(point, shape) for point in path], depth)
     return "\n".join(lines + _end())
 
 
@@ -327,7 +385,7 @@ def check(text: str) -> tuple[Program, float]:
     envelope = Envelope({"X": 0.0, "Y": 0.0, "Z": -MANUAL_TRAVEL["Z"]}, {"X": MANUAL_TRAVEL["X"], "Y": MANUAL_TRAVEL["Y"], "Z": 0.0})
     # The Z zero is a typical one. The server uses the real one and checks again.
     lines = place(program, {"X": 0, "Y": 0, "Z": -30}, {"X": 0, "Y": 0, "Z": 0}, envelope, air=False)
-    minutes = sum(line.seconds for line in lines) / 60
+    minutes = run_time(lines, {"X": 0, "Y": 0, "Z": 0}) / 60
     if minutes > MAX_MINUTES:
         raise BadgeError(f"This would take {minutes:.0f} minutes. The limit is {MAX_MINUTES}.")
     return program, minutes
@@ -351,14 +409,29 @@ def cuts(program: Program) -> list[Path_]:
     return paths
 
 
+def depths(program: Program) -> list[float]:
+    """The depth of each of those paths."""
+    found: list[float] = []
+    down = False
+    for move in program.moves:
+        if move.z >= 0:
+            down = False
+        elif down:
+            found[-1] = max(found[-1], -move.z)
+        else:
+            found.append(-move.z)
+            down = True
+    return found
+
+
 def _d(path: Path_, close: bool = False) -> str:
     if len(path) == 1:
         path = path * 2
     return "M" + "L".join(f"{x:.2f} {y:.2f}" for x, y in path) + ("Z" if close else "")
 
 
-def _strokes(paths: list[Path_], color: str) -> str:
-    return (f'<path d="{"".join(_d(path) for path in paths)}" fill="none" stroke="{color}" stroke-width="{BIT}" '
+def _strokes(paths: list[Path_], color: str, width: float = BIT) -> str:
+    return (f'<path d="{"".join(_d(path) for path in paths)}" fill="none" stroke="{color}" stroke-width="{width:.3f}" '
             'stroke-linecap="round" stroke-linejoin="round"/>')  # fmt: skip
 
 
@@ -423,6 +496,23 @@ def test_preview(program: Program, color: str, letters: str) -> str:
     return _svg(88, 70, body)
 
 
+def trial_preview(tested: Program, lettered: Program, shape: Shape, bit: Bit, color: str, letters: str) -> str:
+    """The piece as it lies on the bed, front edge at the bottom. Strokes are as wide as at the surface."""
+    left, front = on_piece((0, 0), shape)
+    w, h = shape.width, shape.face
+    x0, y0 = 10 - left, 16 + front + h
+    body = [_text(10 + w / 2, 10, f"Trial on a flat piece, {w:g} x {h:g} mm", 4),
+            f'<g transform="translate({x0:g} {y0:g}) scale(1 -1)">',
+            f'<rect x="{left:g}" y="{front:g}" width="{w:g}" height="{h:g}" rx="1" fill="{color}"/>']  # fmt: skip
+    for program in (tested, lettered):
+        body += [_strokes([path], letters, bit.width(depth)) for path, depth in zip(cuts(program), depths(program), strict=True)]
+    body.append("</g>")
+    cell = (w - 2 * TRIAL_MARGIN) / len(TEST_DEPTHS)
+    body += [_text(10 + TRIAL_MARGIN + cell * n + 3.5, 16 + h + 5, f"{d:.2f}", 3) for n, d in enumerate(TEST_DEPTHS)]
+    body.append(_text(10 + w / 2, 16 + h + 10, f"depth in mm, lettering shown at {max(depths(lettered)):.2f}", 3))
+    return _svg(w + 20, h + 30, body)
+
+
 def _report(path: Path, text: str) -> Program:
     program, minutes = check(text)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -432,15 +522,43 @@ def _report(path: Path, text: str) -> Program:
     return program
 
 
+def _trial(options: argparse.Namespace) -> str:
+    if not 10 <= options.angle <= 120 or not 0 <= options.tip <= 1:
+        raise BadgeError("The angle goes from 10 to 120 degrees, and the tip up to 1 mm.")
+    out: Path = options.out
+    bit = Bit(options.tip, options.angle)
+    shape = Shape(options.width, options.height, options.height, 0)
+    tested = _report(out.with_name(out.name + "-test.nc"), trial_test_job(shape, bit))
+    made: dict[float, Program] = {}
+    for number, depth in enumerate(TEST_DEPTHS, 1):
+        try:
+            strokes, _ = lay_out(options.above, options.beside, options.name, options.below, shape, thick=bit.width(depth),
+                                 top=TRIAL_MARGIN, bottom=TRIAL_MARGIN + TRIAL_STRIP + 2.5)  # fmt: skip
+        except BadgeError as error:
+            print(f"No lettering for depth {number}, {depth:.2f} mm: {error}")
+            continue
+        made[depth] = _report(out.with_name(f"{out.name}-{number}.nc"), trial_job(strokes, shape, bit, depth))
+    if not made:
+        raise BadgeError("The text doesn't fit on this piece at any depth.")
+    shown = min(made, key=lambda depth: abs(depth - 0.2))
+    return trial_preview(tested, made[shown], shape, bit, options.color, options.letters)
+
+
 def main(arguments: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Makes jobs for folded pocket badges in two-color engraving plastic.")
     commands = parser.add_subparsers(dest="command", required=True)
     size = Shape()
     badge = commands.add_parser("badge", help="lettering, outline and preview of one badge")
-    badge.add_argument("--above", action="append", default=[], help="a line above the emblem, can be repeated")
-    badge.add_argument("--beside", nargs=2, default=[], metavar=("LEFT", "RIGHT"), help="short texts left and right of the emblem")
-    badge.add_argument("--name", required=True)
-    badge.add_argument("--below", action="append", default=[], help="a line below the name, can be repeated")
+    trial = commands.add_parser("trial", help="depth test and lettering for a V bit on a flat piece of scrap")
+    for command in (badge, trial):
+        command.add_argument("--above", action="append", default=[], help="a line above the emblem, can be repeated")
+        command.add_argument("--beside", nargs=2, default=[], metavar=("LEFT", "RIGHT"), help="short texts left and right of the emblem")
+        command.add_argument("--name", required=True)
+        command.add_argument("--below", action="append", default=[], help="a line below the name, can be repeated")
+    trial.add_argument("--width", type=float, default=76.0, help="of the piece in mm (default: %(default)s)")
+    trial.add_argument("--height", type=float, default=45.0, help="of its flat part in mm (default: %(default)s)")
+    trial.add_argument("--angle", type=float, default=90.0, help="of the V bit in degrees (default: %(default)s)")
+    trial.add_argument("--tip", type=float, default=0.1, help="width of its tip in mm (default: %(default)s)")
     badge.add_argument("--width", type=float, default=size.width, help="mm (default: %(default)s)")
     badge.add_argument("--face", type=float, default=size.face, help="height of the front in mm (default: %(default)s)")
     badge.add_argument("--length", type=float, default=size.length, help="before folding, in mm (default: %(default)s)")
@@ -448,7 +566,7 @@ def main(arguments: list[str] | None = None) -> None:
     badge.add_argument("--depth", type=float, default=0.2, help="of the lettering in mm (default: %(default)s)")
     badge.add_argument("--thickness", type=float, default=1.6, help="of the plastic in mm, as measured (default: %(default)s)")
     test = commands.add_parser("depth-test", help="six shallow depths on a piece of scrap")
-    for command in (badge, test):
+    for command in (badge, test, trial):
         command.add_argument("--out", type=Path, required=True, help="path and name of the files, without an extension")
         command.add_argument("--color", default="#c8191e", help="of the plastic in the preview")
         command.add_argument("--letters", default="#f7f3e8", help="color of the letters in the preview")
@@ -458,6 +576,8 @@ def main(arguments: list[str] | None = None) -> None:
         if options.command == "depth-test":
             program = _report(out.with_name(out.name + ".nc"), depth_test_job())
             preview = test_preview(program, options.color, options.letters)
+        elif options.command == "trial":
+            preview = _trial(options)
         else:
             if not 0 < options.depth <= 0.5 or not 0.5 <= options.thickness <= 2:
                 raise BadgeError("The depth goes up to 0.5 mm, and the thickness from 0.5 to 2 mm.")
