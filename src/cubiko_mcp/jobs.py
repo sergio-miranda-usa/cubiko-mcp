@@ -1,19 +1,21 @@
 """Job files, and the plans for running them."""
 
 import hashlib
+import os
 import re
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .gcode import AIR_DEPTH, XY_LIMIT, GcodeError, Line, Program, Spindle, place, read_program
+from .gcode import AIR_DEPTH, MAX_BYTES, XY_LIMIT, GcodeError, Line, Program, Spindle, place, read_program, run_time
 from .limits import SAFE_Z, Z_FEED
 from .machine import Machine, MachineError
 from .routines import CLEAR, Move, Plan, Planner, Runner
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,50}\.(nc|gcode|ngc|tap)")
-MAX_MINUTES = 60
+MAX_MINUTES = 180
 BED_ALLOWANCE = 0.1  # how far below the stock a job may cut
 
 
@@ -29,24 +31,62 @@ class RunLines:
 class JobStore:
     """Job files on the Pi. They are added but never changed or deleted."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, inbox: Path | None = None) -> None:
         self._directory = directory
+        self._inbox = inbox  # where the user copies files that are too big to send through a chat
 
     def save(self, name: str, gcode: str) -> dict[str, Any]:
         path = self._path(name)
         summary = describe(self._parse(gcode))
         try:
             self._directory.mkdir(parents=True, exist_ok=True)
-            with path.open("x", encoding="utf-8") as file:
-                file.write(gcode)
+            with path.open("x", encoding="utf-8", newline="") as file:
+                try:
+                    file.write(gcode)
+                    file.flush()
+                except OSError:
+                    path.unlink(missing_ok=True)  # half a job must not be left behind
+                    raise
         except FileExistsError:
             raise MachineError(f"There is already a job called {name}. Choose another name.") from None
         except OSError as error:
             raise MachineError(f"Could not save the job: {error}") from error
         return {"saved": name, **summary}
 
+    def bring_in(self, name: str) -> dict[str, Any]:
+        """Check a file that the user copied to the inbox, and save it as a job."""
+        self._path(name)
+        if self._inbox is None:
+            raise MachineError("This server has no folder for copied files.")
+        try:
+            # The folder can hold anything, so take plain files only, and nothing that a link points to.
+            handle = os.open(self._inbox / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with open(handle, "rb") as file:
+                if not stat.S_ISREG(os.fstat(handle).st_mode):
+                    raise MachineError(f"{name} in {self._inbox} is not a plain file.")
+                data = file.read(MAX_BYTES + 1)
+            text = data.decode("utf-8")
+        except FileNotFoundError:
+            raise MachineError(f"There is no {name} in {self._inbox} on the Pi. Copy it there first.") from None
+        except ValueError:
+            raise MachineError(f"{name} is not a text file.") from None
+        except OSError as error:
+            raise MachineError(f"Could not read {name} in {self._inbox}: {error}") from error
+        return self.save(name, text)
+
     def names(self) -> list[str]:
-        return sorted(path.name for path in self._directory.glob("*") if NAME.fullmatch(path.name))
+        return self._list(self._directory)
+
+    def waiting(self) -> list[str]:
+        """Files in the inbox that are not jobs yet."""
+        return sorted(set(self._list(self._inbox)) - set(self.names())) if self._inbox else []
+
+    @staticmethod
+    def _list(directory: Path) -> list[str]:
+        try:
+            return sorted(path.name for path in directory.glob("*") if NAME.fullmatch(path.name))
+        except OSError:
+            return []
 
     def load(self, name: str) -> tuple[str, Program]:
         try:
@@ -108,7 +148,7 @@ class JobPlanner:
             raise MachineError(f"{name} does not fit where the work zero is now. {error}") from error
         targets = [line.target for line in lines if line.target]
         reach = {axis: (min(t[axis] for t in targets), max(t[axis] for t in targets)) for axis in "XYZ"}
-        seconds = sum(line.seconds for line in lines)
+        seconds = run_time(lines, {**start, "Z": SAFE_Z})
         if seconds > MAX_MINUTES * 60:
             raise MachineError(f"This would take about {seconds / 60:.0f} minutes. The limit is {MAX_MINUTES} for now.")
         steps: list[Any] = []
@@ -187,6 +227,7 @@ def progress(job: dict[str, Any] | None) -> dict[str, Any]:
         **shown,
         "lines_accepted": job["done"],
         "lines_total": job["total"],
+        "lines_sent_again": job["resent"],
         "minutes_elapsed": round((end - job["started_at"]) / 60, 1),
         "minutes_expected": round(job["seconds"] / 60, 1),
     }

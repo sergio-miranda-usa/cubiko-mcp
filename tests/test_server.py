@@ -98,7 +98,7 @@ def test_tools_end_to_end(url, simulator, tmp_path):
 
     tools, status, backup, busy = asyncio.run(run())
     acting = {name for name, tool in tools.items() if not tool.annotations.read_only_hint}
-    assert acting == {"run_plan", "enter_reading", "stop", "backup_settings", "save_job"}
+    assert acting == {"run_plan", "enter_reading", "stop", "backup_settings", "save_job", "import_job"}
     asking = {name for name, tool in tools.items() if (tool.meta or {}).get("anthropic/requiresUserInteraction") is True}
     assert asking == {"run_plan", "enter_reading"}
     assert status.structured_content["state"] == "Idle"

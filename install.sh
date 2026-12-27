@@ -24,6 +24,7 @@ UNIT=/etc/systemd/system/cubiko-mcp.service
 CHECK=/usr/local/bin/cubiko-check
 LOG=/usr/local/bin/cubiko-log
 LAUNCHER=/usr/share/applications/cubiko-monitor.desktop
+INBOX=/srv/cubiko-jobs
 UDEV_RULES=/etc/udev/rules.d/99-cubiko.rules
 COMPILED=cffi,cryptography,pydantic-core,rpds-py
 
@@ -100,6 +101,12 @@ $output
 TEXT
         ask "Press Enter once the key is added (Ctrl-C to stop): "
     done
+}
+
+make_inbox() {
+    step "Making the folder for big job files"
+    # Yours to write to. The server only reads it.
+    install -d -m 755 -o "${SUDO_USER:-root}" "$INBOX"
 }
 
 install_app() {
@@ -212,6 +219,7 @@ TEXT
 Installed. The server is running and starts on every boot.
 Cubiko USB device: $DEVICE
 Audit log: sudo cubiko-log
+Big job files: copy them to $INBOX
 TEXT
     if [[ "$MONITOR" == 1 ]]; then
         echo "Screen: http://127.0.0.1:$MONITOR_PORT/ on this Pi, or Accessories > Cubiko monitor in the desktop menu"
@@ -257,6 +265,7 @@ main() {
     connect_github
     install_app
     protect_port
+    make_inbox
     configure
     set_up_screen
     start_service

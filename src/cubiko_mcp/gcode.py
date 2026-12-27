@@ -13,13 +13,16 @@ from dataclasses import dataclass, field
 
 from .limits import SAFE_Z, Envelope, LimitError
 
-MAX_BYTES = 60_000
-MAX_MOVES = 20_000
+MAX_BYTES = 10_000_000
+MAX_MOVES = 300_000
 XY_LIMIT = 1000  # mm/min, also used for travel
 Z_LIMIT = 300
 MAX_DWELL = 10.0
 SPIN_UP = 3.0
 ARC_ERROR = 0.01  # mm between an arc and the straight lines that replace it
+ACCELERATION = 50.0  # mm/s2 on every axis, $120 to $122 on the real machine. Only used to estimate the time
+JUNCTION = 0.01  # $11, how closely corners are followed. It decides how much the machine slows down in them
+LINE_SECONDS = 0.01  # sending one line and getting its answer over USB
 AIR_DEPTH = 15.0  # how far below the top an air run may go
 TOP = math.inf  # stands for the top of the machine, wherever that is in job coordinates
 
@@ -97,7 +100,7 @@ class Line:
 
 def read_program(text: str) -> Program:
     if len(text.encode()) > MAX_BYTES:
-        raise GcodeError(f"The job is larger than {MAX_BYTES // 1000} kB, which is the limit for now.")
+        raise GcodeError(f"The job is larger than {MAX_BYTES // 1_000_000} MB, which is the limit for now.")
     reader = _Reader()
     for number, line in enumerate(text.splitlines(), 1):
         try:
@@ -353,7 +356,7 @@ def place(
         speed = min(XY_LIMIT if feed is None or air else feed, XY_LIMIT, Z_LIMIT / vertical if vertical else XY_LIMIT)
         speed = max(1, int(speed))
         words = "".join(f"{axis}{target[axis]:.3f}" for axis in "XYZ")
-        lines.append(Line("cut", f"G90G21G94G53G1{words}F{speed}", source, target, speed, rpm, length / speed * 60))
+        lines.append(Line("cut", f"G90G21G94G53G1{words}F{speed}", source, target, speed, rpm))
         at = target
 
     def spin(speed: int, source: int) -> None:
@@ -384,6 +387,58 @@ def place(
         rpm = 0
         lines.append(Line("spindle", "M5", source))
     return tuple(lines)
+
+
+def run_time(lines: tuple[Line, ...], start: dict[str, float]) -> float:
+    """Estimate how many seconds a job takes, with the slowing down in corners that GRBL plans.
+
+    A relief is thousands of tiny moves that never reach their full speed, so length divided by speed is far too low.
+    """
+    total = sum(line.seconds for line in lines if line.target is None)
+    points = [tuple(start[axis] for axis in "XYZ")] + [tuple(line.target.values()) for line in lines if line.target]
+    feeds = [line.feed / 60 for line in lines if line.target]
+    lengths = [math.dist(a, b) for a, b in zip(points, points[1:], strict=False)]
+    moves = [
+        (tuple((q - p) / length for p, q in zip(a, b, strict=True)), length, feed)
+        for a, b, length, feed in zip(points, points[1:], lengths, feeds, strict=False)
+        if length
+    ]
+    if not moves:
+        return total
+    limits = [_along(direction) for direction, _, _ in moves]
+    # The speed at each corner: what the corner allows, and what can be reached and braked from around it.
+    corners = [0.0] * (len(moves) + 1)
+    for index in range(1, len(moves)):
+        (before, _, feed_before), (after, _, feed_after) = moves[index - 1], moves[index]
+        corners[index] = min(_corner_speed(before, after), feed_before, feed_after)
+    for index in range(len(moves) - 1, -1, -1):
+        corners[index] = min(corners[index], math.sqrt(corners[index + 1] ** 2 + 2 * limits[index] * moves[index][1]))
+    for index, (_, length, _) in enumerate(moves):
+        corners[index + 1] = min(corners[index + 1], math.sqrt(corners[index] ** 2 + 2 * limits[index] * length))
+    for index, (_, length, feed) in enumerate(moves):
+        enter, leave, limit = corners[index], corners[index + 1], limits[index]
+        top = min(feed, math.sqrt((enter**2 + leave**2) / 2 + limit * length))
+        steady = max(0.0, length - (2 * top**2 - enter**2 - leave**2) / (2 * limit))
+        total += max((2 * top - enter - leave) / limit + steady / top, LINE_SECONDS)
+    return total
+
+
+def _along(direction: tuple[float, ...]) -> float:
+    """The acceleration in a direction, when every axis has its own limit."""
+    return ACCELERATION / max(abs(part) for part in direction)
+
+
+def _corner_speed(before: tuple[float, ...], after: tuple[float, ...]) -> float:
+    """GRBL's junction deviation."""
+    cosine = -sum(p * q for p, q in zip(before, after, strict=True))
+    if cosine > 0.999999:
+        return 0.0  # straight back
+    if cosine < -0.999999:
+        return math.inf  # straight on
+    change = [q - p for p, q in zip(before, after, strict=True)]
+    size = math.hypot(*change)
+    half = math.sqrt((1 - cosine) / 2)
+    return math.sqrt(_along(tuple(part / size for part in change)) * JUNCTION * half / (1 - half))
 
 
 class PathFollower:

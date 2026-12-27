@@ -182,6 +182,55 @@ def test_job_names_and_files(tmp_path):
     assert store.names() == ["a.nc"]
 
 
+def test_copied_files_are_imported(tmp_path):
+    inbox = tmp_path / "inbox"
+    store = JobStore(tmp_path / "jobs", inbox)
+    assert store.waiting() == []
+    with pytest.raises(MachineError, match="Copy it there first"):
+        store.bring_in("coin.nc")
+    inbox.mkdir()
+    text = SQUARE.replace("\n", "\r\n")
+    (inbox / "coin.nc").write_bytes(text.encode())
+    assert store.waiting() == ["coin.nc"]
+    assert store.bring_in("coin.nc")["saved"] == "coin.nc"
+    assert (store.names(), store.waiting()) == (["coin.nc"], [])
+    assert (tmp_path / "jobs" / "coin.nc").read_bytes() == text.encode()
+
+    (tmp_path / "secret.nc").write_text(SQUARE)
+    (inbox / "link.nc").symlink_to(tmp_path / "secret.nc")
+    (inbox / "folder.nc").mkdir()
+    (inbox / "photo.nc").write_bytes(b"\xff\xd8\x00")
+    (inbox / "bad.nc").write_text("G92 X0")
+    for name in ("link.nc", "folder.nc", "photo.nc", "bad.nc", "../secret.nc"):
+        with pytest.raises(MachineError):
+            store.bring_in(name)
+    assert store.names() == ["coin.nc"]
+
+
+def test_a_job_that_takes_too_long_is_refused(jobs, tmp_path):
+    lines = "\n".join(f"X{10 + i % 2 * 90} Y10" for i in range(400))
+    JobStore(tmp_path / "jobs").save("long.nc", "G0 X10 Y10 Z5\nG1 F100\n" + lines)
+    jobs.air_run("long.nc")  # an air run goes at travel speed
+    JobStore(tmp_path / "jobs").save("longer.nc", "G0 X10 Y10 Z5\nG1 F1000\n" + "\n".join([lines] * 6))
+    with pytest.raises(MachineError, match="The limit is 180"):
+        jobs.air_run("longer.nc")
+
+
+def test_a_long_job_does_not_use_up_the_homing(jobs, homed, machine, runner, simulator, monkeypatch):
+    """The limit for sitting unused counts from the end of a job, also for a probed height."""
+    probe(homed, machine, runner, simulator)
+    monkeypatch.setattr("cubiko_mcp.machine.HOMING_IDLE_LIMIT", 1.0)
+    simulator.speed = 10
+    for plan in (jobs.air_run, lambda name: jobs.cut(name, 10)):
+        launch(runner, plan("square.nc"))
+        assert finish(runner)["state"] == "finished", runner.job
+        assert runner.job["ended_at"] - runner.job["started_at"] > 1.0
+    jobs.cut("square.nc", 10)
+    time.sleep(1.1)
+    with pytest.raises(MachineError, match="sat unused"):
+        jobs.cut("square.nc", 10)
+
+
 # Faults while cutting
 
 
@@ -258,6 +307,7 @@ def test_a_rejected_line_is_sent_again(ready, runner, simulator):
     simulator.alter_command = first(lambda command: command.replace("X50.000Y15.000Z-30.500", "X50.0#0Y15.000Z-30.500"))
     cut(ready, runner, simulator, speed=100)
     assert finish(runner)["state"] == "finished", runner.job
+    assert runner.job["resent"] == 1
     assert max(x for x, _, _ in simulator.path) == pytest.approx(50, abs=0.01)
 
 

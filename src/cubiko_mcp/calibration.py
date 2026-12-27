@@ -202,16 +202,23 @@ def add_acting_tools(
 
     @mcp.tool(annotations=SAVE)
     def save_job(name: str, gcode: str) -> dict[str, Any]:
-        """Check a G-code job and save it on the Pi, such as square.nc. Up to 60 kB. Moves nothing. Accepted: G0 to G3,
+        """Check a G-code job and save it on the Pi, such as square.nc. Moves nothing. For files
+        over about 60 kB, such as reliefs, use import_job instead. Accepted: G0 to G3,
         G4, G17, G20, G21, G54, G90, G91, G94, F, S, M3, M5, M30, one tool. Z0 is the top of the stock and cuts are
         negative. Start with a safe height such as G0 Z5, start the spindle before cutting, and lift at the end.
         For a first cut, write a small shallow engraving. Show the user what the job does."""
         return read(lambda: store.save(name, gcode))
 
+    @mcp.tool(annotations=SAVE)
+    def import_job(name: str) -> dict[str, Any]:
+        """Check and save a big G-code job, up to 10 MB, that was copied to the folder /srv/cubiko-jobs on the Pi, for
+        example with `scp coin.nc USER@PI:/srv/cubiko-jobs/`. Moves nothing. The same rules as save_job apply."""
+        return read(lambda: store.bring_in(name))
+
     @mcp.tool(annotations=CHECK)
     def list_jobs() -> dict[str, Any]:
-        """List the jobs saved on the Pi."""
-        return {"jobs": store.names()}
+        """List the jobs saved on the Pi, and copied files that still need import_job."""
+        return {"jobs": store.names(), "waiting_for_import": store.waiting()}
 
     @mcp.tool(annotations=CHECK)
     def check_job(name: str) -> dict[str, Any]:

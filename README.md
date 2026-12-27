@@ -1,6 +1,6 @@
 # cubiko-mcp
 
-An MCP server that lets Claude read and calibrate a Genmitsu Cubiko CNC router, and run small G-code jobs on it. It is made to run on a Raspberry Pi connected to the Cubiko by USB.
+An MCP server that lets Claude read and calibrate a Genmitsu Cubiko CNC router, and run G-code jobs on it. It is made to run on a Raspberry Pi connected to the Cubiko by USB.
 
 It never passes on G-code as it was written. A job is checked, turned into plain straight lines, and refused if it contains anything the server does not know. Everything it can write to the machine is listed in `Query`, `COMMANDS` and `STOP_BYTES` in [`machine.py`](src/cubiko_mcp/machine.py).
 
@@ -33,6 +33,7 @@ The approval prompt is Claude Code's own, which it shows on every call, in every
 | `run_plan` | Runs the last plan. **Asks you first** |
 | `enter_reading` | Takes your caliper reading and makes the next move. **Asks you first** |
 | `save_job`, `list_jobs`, `check_job` | Save a G-code job on the Pi, list them, or read one's size, depth and speeds |
+| `import_job` | Checks and saves a big job file that you copied to the Pi |
 | `plan_air_run`, `plan_cut` | Work out a rehearsal or a real cut of a saved job. Move nothing |
 | `get_job_progress` | Shows how far a job is, or why it ended |
 | `stop` | Stops the machine |
@@ -69,7 +70,7 @@ A later try ended in an alarm with soft limits off, and the cause is not known y
 
 ## Jobs
 
-One file, one tool, up to 60 kB and 60 minutes. Accepted: G0 to G3, G4, G17, G20, G21, G54, G90, G91, G94, F, S, M3, M5, M30. Z0 is the top of the material. There are [examples](examples/README.md) to start with.
+One file, one tool, up to 10 MB, 300,000 moves and 3 hours. Accepted: G0 to G3, G4, G17, G20, G21, G54, G90, G91, G94, F, S, M3, M5, M30. Z0 is the top of the material. There are [examples](examples/README.md) to start with.
 
 1. Home the machine and do the movement test. The job goes where the machine's X and Y work zero is, which is the front left corner of travel unless you set another.
 2. **Air run.** Take the bit out. The spindle stays off, and the job is played just below the top of the machine at travel speed. Watch that it stays over your material and clear of the clamps.
@@ -78,7 +79,20 @@ One file, one tool, up to 60 kB and 60 minutes. Accepted: G0 to G3, G4, G17, G20
 
 Cut something shallow in scrap first. The machine cannot tell that a bit slid in its collet, that Z slipped or that the wood lifted, so tighten the bit well, clamp the wood so that it cannot lift, and measure the gap from the bit to the wood before and after the cut.
 
-How it runs:
+### Big files, such as reliefs
+
+New in version 0.5.0, and only tested on the simulator, with files of up to 1.1 MB and 67,000 moves. A chat can't carry a file of more than about 60 kB, so copy it to the Pi and ask Claude to import it (`import_job`):
+
+```bash
+scp coin.nc USER@PI:/srv/cubiko-jobs/
+```
+
+- **Expect a long run.** Our made-up 50 mm coin relief came to 150 to 490 kB and an estimated 35 to 70 minutes, and a 90 mm one to 1.1 MB and 2 hours 15 minutes. A finer picture takes more. The air run takes about as long as the cut.
+- **Stay with it the whole time**, next to the emergency stop.
+- After the air run, look at `lines_sent_again` in the job's progress. It should be 0 or close to it. More means a poor USB connection, so fix that before cutting.
+- A stopped job can't be continued from where it was. Write down the Z zero first, so that you can set the same height again and run the whole job once more over what is already cut.
+
+### How it runs
 
 - Travel is at most 1000 mm/min, and 300 for Z. Before cutting, the full USB test has to pass, and the spindle has to report its speed.
 - Every line names a complete position, so a line that was garbled can be sent again safely. If the machine leaves the path by more than 0.1 mm, goes too fast, changes its spindle speed or stops reporting, it is stopped. At 1000 mm/min it can still travel a few millimetres before that takes effect.
@@ -114,6 +128,7 @@ You can run the installer again at any time. It keeps an existing account, key, 
 - the settings in `/etc/cubiko-mcp.env`, readable only by root, with a random access token and the Cubiko's USB device
 - a service that starts on every boot, without a screen unless you ask for one
 - the `cubiko-log` and `cubiko-check` commands
+- the folder `/srv/cubiko-jobs` for big job files, which belongs to the user who ran the installer
 - a rule that keeps ModemManager from using the Cubiko's USB port
 
 ### 3. Check the connection
@@ -179,7 +194,7 @@ Left out: the constant position checks, except changes of state and one every 10
 
 The log shows which program asked, not which person, and that a plan was run, not who tapped approve. Each record holds a fingerprint of the one before it, so `--verify` finds changed, inserted or missing records. It can't notice that the very last ones were cut off, or that someone with administrator rights rebuilt the whole log. For that, keep a copy somewhere else.
 
-If the log can't be written, for example because the disk is full, the server refuses to run any plan. A job that is already running goes on. Old files are never deleted: expect a few megabytes on a busy day.
+If the log can't be written, for example because the disk is full, the server refuses to run any plan. A job that is already running goes on. Old files are never deleted: expect a few megabytes on a busy day, and 5 to 25 more for each run of a big relief.
 
 ## Ports and security
 

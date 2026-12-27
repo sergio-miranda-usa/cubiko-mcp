@@ -414,8 +414,11 @@ class Machine:
 
         return self._locked(check)
 
-    def run_job(self, lines: tuple[Line, ...], progress: Callable[[int], None]) -> dict[str, float]:
-        """Send a job one line at a time and watch it to the end. `progress` gets the number of lines accepted."""
+    def run_job(self, lines: tuple[Line, ...], progress: Callable[[int, int], None]) -> dict[str, float]:
+        """Send a job one line at a time and watch it to the end.
+
+        `progress` gets the number of lines accepted, and how often one had to be sent again.
+        """
 
         def run() -> dict[str, float]:
             start = self._ready()
@@ -900,14 +903,14 @@ class Machine:
             if idle_reports == 2:
                 return replies
 
-    def _stream(self, lines: tuple[Line, ...], start: dict[str, float], progress: Callable[[int], None]) -> None:
+    def _stream(self, lines: tuple[Line, ...], start: dict[str, float], progress: Callable[[int, int], None]) -> None:
         """Send lines one by one, each after the last was accepted, while following the reported position.
 
         A line whose answer is garbled, missing or an error is sent again. That is safe: the machine does not
         act on a line it rejects, and a line that it did accept leads to where it already is.
         """
         follower = PathFollower(start)
-        sent, sends, waiting = 0, 0, False
+        sent, sends, waiting, resent = 0, 0, False, 0
         sent_at = heard = moved = time.monotonic()
         next_poll = 0.0
         rpm = 0  # what the spindle should do, or -1 while that is changing
@@ -926,6 +929,7 @@ class Machine:
                 line = lines[sent]
                 if sends == MAX_SENDS:
                     raise MachineError(f"The machine did not accept {line.text} (line {line.source}), so the job was stopped.")
+                resent += sends > 0
                 if line.kind == "cut" and sends == 0:
                     follower.add(line)
                 if line.kind == "spindle":
@@ -950,7 +954,7 @@ class Machine:
                         rpm = lines[sent].rpm
                         proven = rpm == 0
                     sent += 1
-                    progress(sent)
+                    progress(sent, resent)
                 continue
             report = self._note_status(reply)
             if report is None:
