@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from cubiko_mcp.gcode import TOP, Dwell, GcodeError, PathFollower, Spindle, place, read_program
+from cubiko_mcp.gcode import TOP, Dwell, GcodeError, Line, PathFollower, Spindle, place, read_program, run_time
 from cubiko_mcp.limits import Envelope
 
 ENVELOPE = Envelope(low={"X": 0.0, "Y": 0.0, "Z": -38.0}, high={"X": 145.0, "Y": 110.0, "Z": 0.0})
@@ -84,7 +84,7 @@ def test_arcs(arc, middle, length):
         ("G0 X1 Y1 Z1\nG2 X5 Y5 I1 F10", "not on its circle"),
         ("G0 X1 Y1 Z1\nG2 X50 Y5 R1 F10", "too small"),
         ("G21\nM30", "no movement"),
-        ("G0 X1 Y1\n" + "(x)" * 30000, "larger than"),
+        ("G0 X1 Y1\n" + "(x)" * 3_400_000, "larger than"),
     ],
 )
 def test_anything_unusual_is_refused(text, message):
@@ -152,3 +152,26 @@ def test_following_a_path():
         follower.add(line)
     assert not follower.problem({"X": 15.0, "Y": 15.0, "Z": -31.0}, 100)
     assert follower.problem({"X": 7.0, "Y": 7.0, "Z": 0.0}, 100)  # no way back
+
+
+def test_run_time_counts_slowing_down():
+    def seconds(text):
+        lines = place(read_program(text), {**ZERO, "X": 0.0, "Y": 0.0}, START, ENVELOPE, air=False)
+        return run_time(lines, START)
+
+    # 100 mm at 600 mm/min takes 10 s, and 0.2 s more to speed up and slow down at 50 mm/s2.
+    near, far = (seconds(f"G0 X0 Y0 Z1\nG1 F600 X{x}\nG1 X0") for x in (50, 100))
+    assert far - near == pytest.approx(10.0, abs=0.01)
+    assert run_time((Line("cut", "", 1, {**START, "X": 100.0}, 600),), START) == pytest.approx(10.2, abs=0.01)
+    # The same length in a straight run of short moves takes as long. A zigzag of them takes far longer.
+    straight = "\n".join(f"X{x / 5}" for x in range(1, 501))
+    zigzag = "\n".join(f"X{x / 5} Y{x % 2 / 5}" for x in range(1, 501))
+    one = seconds("G0 X0 Y0 Z1\nG1 F600 X100")
+    assert seconds("G0 X0 Y0 Z1\nG1 F600\n" + straight) == pytest.approx(one, abs=0.5)
+    assert seconds("G0 X0 Y0 Z1\nG1 F600\n" + zigzag) > one * 2
+
+
+def test_a_relief_sized_job_is_read():
+    rows = "\n".join(f"X{10 + i % 200 / 10:.3f} Y{10 + i // 200 / 10:.3f} Z-{i % 7 / 10:.3f}" for i in range(60_000))
+    program = read_program("G0 X10 Y10 Z5\nM3 S9000\nG1 F800\n" + rows + "\nG0 Z5\nM5")
+    assert len(place(program, ZERO, START, ENVELOPE, air=False)) > 59_000

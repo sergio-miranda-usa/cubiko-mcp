@@ -128,7 +128,9 @@ class Plan:
             notes.append(f"The machine is at {_place(self.start)}. Z0 is the top and negative Z is lower.")
         if self.seconds:
             spindle = "" if self.kind == "job" and not self.details["air"] else " The spindle stays off."
-            notes.append(f"About {max(1, round(self.seconds / 5) * 5)} seconds of movement.{spindle}")
+            long = self.seconds >= 600
+            time_needed = f"{self.seconds / 60:.0f} minutes" if long else f"{max(1, round(self.seconds / 5) * 5)} seconds"
+            notes.append(f"About {time_needed} of movement.{spindle}")
         return {
             "title": self.title,
             "steps": [f"{number}. {step}" for number, step in enumerate(self.steps, 1)],
@@ -475,7 +477,7 @@ class Runner:
             self._do(step, plan)
         lines = plan.steps[-1].lines  # type: ignore[union-attr]
         job: dict[str, Any] = {
-            "title": plan.title, "state": "running", "done": 0, "total": len(lines),
+            "title": plan.title, "state": "running", "done": 0, "total": len(lines), "resent": 0,
             "seconds": plan.seconds, "started_at": time.monotonic(),
         }  # fmt: skip
         self.job = job
@@ -483,7 +485,7 @@ class Runner:
 
         def work() -> None:
             try:
-                self._machine.run_job(lines, lambda done: job.update(done=done))
+                self._machine.run_job(lines, lambda done, resent: job.update(done=done, resent=resent))
                 if plan.details["air"]:
                     self.air_runs.add(plan.details["key"])
                 job["state"] = "finished"
@@ -494,7 +496,7 @@ class Runner:
                 job.update(state="failed", error=str(error))
             finally:
                 job["ended_at"] = time.monotonic()
-                self.on_event("job_ended", title=plan.title, **{k: job[k] for k in ("state", "done", "total", "error") if k in job})
+                self.on_event("job_ended", title=plan.title, **{k: job[k] for k in ("state", "done", "total", "resent", "error") if k in job})
 
         self._job_thread = threading.Thread(target=work, daemon=True, name="job")
         self._job_thread.start()

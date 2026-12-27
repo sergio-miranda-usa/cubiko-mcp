@@ -108,7 +108,7 @@ class LoggedServer(MCPServer):
         return result
 
 
-def build_server(machine: Machine, state_dir: Path, audit: AuditLog) -> tuple[MCPServer, Runner]:
+def build_server(machine: Machine, state_dir: Path, inbox: Path, audit: AuditLog) -> tuple[MCPServer, Runner]:
     backup_dir = state_dir / "settings-backups"
     mcp = LoggedServer(audit)
 
@@ -126,7 +126,8 @@ def build_server(machine: Machine, state_dir: Path, audit: AuditLog) -> tuple[MC
 
     runner = Runner(machine, state_dir, backup)
     runner.on_event = audit.record
-    add_acting_tools(mcp, machine, Planner(machine, runner), runner, JobStore(state_dir / "jobs"), audit)
+    store = JobStore(state_dir / "jobs", inbox)
+    add_acting_tools(mcp, machine, Planner(machine, runner), runner, store, audit)
 
     # Plain functions: the SDK runs them in worker threads, so serial reads don't block the server.
     @mcp.tool(annotations=READ)
@@ -164,7 +165,7 @@ def build_server(machine: Machine, state_dir: Path, audit: AuditLog) -> tuple[MC
 
 def build_app(config: ServerConfig, machine: Machine, audit: AuditLog) -> tuple[ASGIApp, Runner]:
     machine.observer = audit.machine_line
-    mcp, runner = build_server(machine, config.state_dir, audit)
+    mcp, runner = build_server(machine, config.state_dir, config.inbox, audit)
     return BearerToken(mcp.streamable_http_app(host=config.host), config.token, audit), runner
 
 

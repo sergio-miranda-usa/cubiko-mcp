@@ -170,7 +170,7 @@ With soft limits on, home the machine before every job, including jobs you start
 
 ## Part 5: Cut a job
 
-A job is one small G-code file for one tool, up to 60 kB and 60 minutes. You can ask Claude to write one, or start with an [example](https://github.com/sergio-miranda-usa/cubiko-mcp/tree/main/examples). The README lists the [G-code it accepts](https://github.com/sergio-miranda-usa/cubiko-mcp#jobs). Do Part 4 first.
+A job is one G-code file for one tool, up to 10 MB and 3 hours. Start with a small one. You can ask Claude to write one, or start with an [example](https://github.com/sergio-miranda-usa/cubiko-mcp/tree/main/examples). The README lists the [G-code it accepts](https://github.com/sergio-miranda-usa/cubiko-mcp#jobs). Do Part 4 first.
 
 ### 1. Save the job and do the air run
 
@@ -215,6 +215,14 @@ This is the way that worked for us. It uses the machine's own panel, the clamped
 6. Afterwards, wait until the spindle has stopped. Check the pen line and measure the gap again. If either changed, the bit slid or Z slipped. Find out why before the next cut.
 
 **Another job on the same wood.** Taking the bit out for its air run loses the height you set. We once left the bit in, because its tip stayed about 20 mm above the wood. The prompt still tells you to take it out, so only do this if you have measured the gap. An air run goes down as far as the job's highest and lowest points are apart, but never below Z-15.
+
+**A big job, such as a relief.** This needs version 0.5.0 or later, and has only been tested on the simulator. A chat can't carry a file of more than about 60 kB, so copy it to the Pi from your Mac, then ask Claude to import it (`import_job`):
+
+```bash
+scp coin.nc PI_USER@PI_HOST.local:/srv/cubiko-jobs/
+```
+
+We estimate 35 to 70 minutes for a 50 mm coin, and the air run takes about as long as the cut. Stay at the emergency stop the whole time. After the air run, ask Claude how many lines were sent again. If it is more than a few, fix the USB connection before you cut. Write down the Z zero before you start: a stopped job can't be continued, only run again from the beginning at the same height.
 
 ## Part 6: Probe bare metal
 
@@ -322,7 +330,8 @@ Server logs are on the Pi: `sudo journalctl -u cubiko-mcp -n 50`.
 | Screen on the Pi | Works on a real Pi 5 at its address. We didn't find it in the desktop menu |
 | Audit log | Built. Nobody has read it with `cubiko-log` on a real Pi yet |
 | Stopping a job when the server stops | Built in 0.4.0, simulator only |
-| Large files, more than one tool, pausing from chat | Not built |
+| Big files, such as reliefs | New in 0.5.0, simulator only |
+| More than one tool, pausing from chat | Not built |
 | Reopening the tunnel after a Mac restart | Not automated |
 
 ## What to do next

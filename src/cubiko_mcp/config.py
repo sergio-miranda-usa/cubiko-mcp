@@ -26,6 +26,7 @@ class ServerConfig:
     port: int
     token: str
     state_dir: Path
+    inbox: Path  # where the user copies big job files
     monitor_port: int | None  # None is headless
 
 
@@ -74,5 +75,6 @@ def load_server(env: Mapping[str, str] = os.environ) -> ServerConfig:
         port=port,
         token=token,
         state_dir=Path(state),
+        inbox=Path(env.get("CUBIKO_INBOX", "").strip() or "/srv/cubiko-jobs"),
         monitor_port=monitor_port if monitor == "1" else None,
     )
