@@ -216,6 +216,21 @@ def test_a_job_that_takes_too_long_is_refused(jobs, tmp_path):
         jobs.air_run("longer.nc")
 
 
+def test_a_long_job_does_not_use_up_the_homing(jobs, homed, machine, runner, simulator, monkeypatch):
+    """The limit for sitting unused counts from the end of a job, also for a probed height."""
+    probe(homed, machine, runner, simulator)
+    monkeypatch.setattr("cubiko_mcp.machine.HOMING_IDLE_LIMIT", 1.0)
+    simulator.speed = 10
+    for plan in (jobs.air_run, lambda name: jobs.cut(name, 10)):
+        launch(runner, plan("square.nc"))
+        assert finish(runner)["state"] == "finished", runner.job
+        assert runner.job["ended_at"] - runner.job["started_at"] > 1.0
+    jobs.cut("square.nc", 10)
+    time.sleep(1.1)
+    with pytest.raises(MachineError, match="sat unused"):
+        jobs.cut("square.nc", 10)
+
+
 # Faults while cutting
 
 
